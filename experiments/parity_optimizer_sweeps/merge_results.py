@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Merge sharded parity optimizer sweep outputs into one combined report."""
+"""Merge sharded parity sweep outputs into a paper-ready report.
+
+Contents
+--------
+- Loads raw results from parity sweep shards and native L-BFGS-B runs.
+- Selects the best hyperparameter configuration per optimizer family.
+- Writes merged JSON, Markdown summaries, and Figure 1-style loss plots.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +40,13 @@ MERGED_OPTIMIZER_LABELS = {
     **OPTIMIZER_LABELS,
     "lbfgs_native": "Native L-BFGS",
 }
+MERGED_PLOT_LABELS = {
+    **{
+        name: label.replace("PennyLane ", "")
+        for name, label in MERGED_OPTIMIZER_LABELS.items()
+    },
+    "pennylane_gradient_descent": "Grad. descent",
+}
 MERGED_OPTIMIZER_COLORS = {
     **OPTIMIZER_COLORS,
     "lbfgs_native": "#111827",
@@ -57,18 +71,41 @@ MERGED_BASELINES = {
 
 plt.rcParams.update(
     {
-        "font.size": 10,
-        "axes.labelsize": 11,
-        "axes.titlesize": 12,
-        "legend.fontsize": 8.5,
+        "font.family": "serif",
+        "font.serif": ["Times", "Times New Roman", "DejaVu Serif"],
+        "font.size": 9.5,
+        "axes.labelsize": 10,
+        "axes.titlesize": 11,
+        "legend.fontsize": 7.8,
+        "text.usetex": True,
+        "text.latex.preamble": r"\usepackage{amsmath}",
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.linewidth": 0.8,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.major.size": 3.0,
+        "ytick.major.size": 3.0,
+        "xtick.minor.size": 1.8,
+        "ytick.minor.size": 1.8,
         "figure.dpi": 150,
         "savefig.dpi": 300,
         "savefig.bbox": "tight",
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
     }
 )
 
 
 def _parse_args():
+    """Parse command-line arguments for this script.
+
+    arg:
+    - None.
+
+    out:
+    - Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--inputs",
@@ -81,16 +118,41 @@ def _parse_args():
 
 
 def _load_json(path):
+    """Load a JSON payload from disk.
+
+    arg:
+    - ``path``: filesystem path.
+
+    out:
+    - Decoded JSON payload.
+    """
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
 
 
 def _save_json(path, payload):
+    """Write a JSON payload to disk.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``payload``: serializable object.
+
+    out:
+    - None; writes a JSON file.
+    """
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
 
 
 def _timestamped_dir() -> str:
+    """Create a timestamped output directory.
+
+    arg:
+    - None.
+
+    out:
+    - Path to the created directory.
+    """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(RESULTS_ROOT, f"{timestamp}_merged_summary")
     os.makedirs(path, exist_ok=False)
@@ -98,6 +160,16 @@ def _timestamped_dir() -> str:
 
 
 def _interpolate_traces(x_traces, y_traces, n_points=300):
+    """Interpolate multiple traces onto a common x-grid.
+
+    arg:
+    - ``x_traces``: input value for this function.
+    - ``y_traces``: input value for this function.
+    - ``n_points``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     x_min = max(trace[0] for trace in x_traces)
     x_max = min(trace[-1] for trace in x_traces)
     if x_max <= x_min:
@@ -110,6 +182,14 @@ def _interpolate_traces(x_traces, y_traces, n_points=300):
 
 
 def _initial_loss_by_seed(results):
+    """Map each seed to its available initial loss value.
+
+    arg:
+    - ``results``: result row collection.
+
+    out:
+    - Computed value.
+    """
     mapping = {}
     for row in results:
         if row["optimizer"] != "krotov_hybrid":
@@ -122,6 +202,15 @@ def _initial_loss_by_seed(results):
 
 
 def _prepend_initial_point_if_missing(row, initial_loss_map):
+    """Add an initial loss point to a trace when it is absent.
+
+    arg:
+    - ``row``: input value for this function.
+    - ``initial_loss_map``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     steps = list(np.asarray(row["trace"]["step"], dtype=float))
     losses = list(np.asarray(row["trace"]["loss"], dtype=float))
     if steps and steps[0] == 0.0:
@@ -136,14 +225,68 @@ def _prepend_initial_point_if_missing(row, initial_loss_map):
 
 
 def _save_fig(fig, name: str, results_dir: str) -> None:
+    """Save a Matplotlib figure as publication and diagnostic files.
+
+    arg:
+    - ``fig``: Matplotlib figure.
+    - ``name``: name string.
+    - ``results_dir``: directory for generated outputs.
+
+    out:
+    - None; writes figure files and closes the figure.
+    """
     fig.savefig(os.path.join(results_dir, f"{name}.pdf"))
     fig.savefig(os.path.join(results_dir, f"{name}.png"))
     plt.close(fig)
 
 
-def _plot_best_metric(results, best_rows, x_key, y_key, title, xlabel, ylabel, results_dir, file_name):
+def _positive_floor(values) -> float:
+    """Return a positive plotting floor for log-scale axes.
+
+    arg:
+    - ``values``: numeric values.
+
+    out:
+    - float.
+    """
+    arr = np.asarray(values, dtype=float)
+    positive = arr[arr > 0.0]
+    if positive.size == 0:
+        return 1e-12
+    return max(float(np.min(positive)) * 0.5, 1e-12)
+
+
+def _plot_best_metric(
+    results,
+    best_rows,
+    x_key,
+    y_key,
+    title,
+    xlabel,
+    ylabel,
+    results_dir,
+    file_name,
+    log_y=False,
+):
+    """Plot the best configuration trace for each optimizer family.
+
+    arg:
+    - ``results``: result row collection.
+    - ``best_rows``: input value for this function.
+    - ``x_key``: input value for this function.
+    - ``y_key``: input value for this function.
+    - ``title``: input value for this function.
+    - ``xlabel``: input value for this function.
+    - ``ylabel``: input value for this function.
+    - ``results_dir``: directory for generated outputs.
+    - ``file_name``: input value for this function.
+    - ``log_y``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     initial_loss_map = _initial_loss_by_seed(results)
-    fig, ax = plt.subplots(figsize=(6.8, 4.4))
+    fig, ax = plt.subplots(figsize=(6.55, 4.05))
     for optimizer_name in MERGED_OPTIMIZER_ORDER:
         if optimizer_name not in best_rows:
             continue
@@ -158,17 +301,62 @@ def _plot_best_metric(results, best_rows, x_key, y_key, title, xlabel, ylabel, r
         x_grid, y_interp = _interpolate_traces(xs, ys)
         mean = np.mean(y_interp, axis=0)
         std = np.std(y_interp, axis=0)
-        ax.plot(x_grid, mean, color=MERGED_OPTIMIZER_COLORS[optimizer_name], lw=2.2, label=MERGED_OPTIMIZER_LABELS[optimizer_name])
-        ax.fill_between(x_grid, mean - std, mean + std, color=MERGED_OPTIMIZER_COLORS[optimizer_name], alpha=0.16)
+        if log_y:
+            floor = _positive_floor(y_interp)
+            y_line = np.maximum(mean, floor)
+            y_low = np.maximum(mean - std, floor)
+            y_high = np.maximum(mean + std, floor)
+        else:
+            y_line = mean
+            y_low = mean - std
+            y_high = mean + std
+        ax.plot(
+            x_grid,
+            y_line,
+            color=MERGED_OPTIMIZER_COLORS[optimizer_name],
+            lw=2.2,
+            label=MERGED_PLOT_LABELS[optimizer_name],
+        )
+        ax.fill_between(
+            x_grid,
+            y_low,
+            y_high,
+            color=MERGED_OPTIMIZER_COLORS[optimizer_name],
+            alpha=0.16,
+        )
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.set_title(title)
-    ax.grid(True, alpha=0.3)
-    ax.legend(frameon=False, ncol=2)
+    if log_y:
+        ax.set_yscale("log")
+        ax.minorticks_on()
+    ax.grid(True, which="major", color="#d4d4d8", lw=0.55, alpha=0.75)
+    if log_y:
+        ax.grid(True, which="minor", color="#e5e7eb", lw=0.35, alpha=0.45)
+    ax.legend(
+        frameon=False,
+        ncol=6,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.16),
+        columnspacing=0.75,
+        handlelength=1.45,
+        handletextpad=0.35,
+        fontsize=7.2,
+    )
+    fig.tight_layout(pad=0.7)
     _save_fig(fig, file_name, results_dir)
 
 
 def _close(a, b):
+    """Compare scalar configuration values with numeric tolerance.
+
+    arg:
+    - ``a``: input value for this function.
+    - ``b``: input value for this function.
+
+    out:
+    - Boolean comparison result.
+    """
     if a is None or b is None:
         return a is b
     if isinstance(a, str) or isinstance(b, str):
@@ -179,10 +367,29 @@ def _close(a, b):
 
 
 def _matches_config(row, reference, keys):
+    """Check whether a result row matches a reference configuration.
+
+    arg:
+    - ``row``: input value for this function.
+    - ``reference``: input value for this function.
+    - ``keys``: input value for this function.
+
+    out:
+    - Boolean match result.
+    """
     return all(_close(row[key], reference.get(key)) for key in keys)
 
 
 def _summarize_optimizer(optimizer_name: str, results):
+    """Summarize all runs for one optimizer family.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``results``: result row collection.
+
+    out:
+    - Summary dictionary for one optimizer.
+    """
     param_names = list(MERGED_SWEEP_GRIDS[optimizer_name].keys())
     grouped = OrderedDict()
     for row in results:
@@ -239,6 +446,16 @@ def _summarize_optimizer(optimizer_name: str, results):
 
 
 def _write_overview(path: str, summaries, source_dirs):
+    """Write a Markdown overview for merged parity results.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``summaries``: summary payloads by optimizer.
+    - ``source_dirs``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     lines = [
         "# Parity Optimizer Sweep Overview",
         "",
@@ -291,6 +508,14 @@ def _write_overview(path: str, summaries, source_dirs):
 
 
 def main():
+    """Run the command-line entry point.
+
+    arg:
+    - None.
+
+    out:
+    - None.
+    """
     args = _parse_args()
     output_dir = args.output_dir or _timestamped_dir()
     os.makedirs(output_dir, exist_ok=True)
@@ -322,26 +547,37 @@ def main():
         },
     )
 
-    title = "Best tested configs | 4-bit parity | unique split 10/6"
     _plot_best_metric(
         all_results,
         best_rows,
         "step",
         "loss",
-        f"{title}: loss vs iteration",
-        "Iteration",
-        "Training loss (MSE)",
+        r"Four-bit parity benchmark: training loss",
+        r"Iteration $k$",
+        r"Training loss $\mathcal{L}_{\mathrm{MSE}}(\theta_k)$",
         output_dir,
         "best_candidates_loss_vs_iteration",
     )
     _plot_best_metric(
         all_results,
         best_rows,
+        "step",
+        "loss",
+        r"Four-bit parity benchmark: log-scale training loss",
+        r"Iteration $k$",
+        r"Training loss $\mathcal{L}_{\mathrm{MSE}}(\theta_k)$",
+        output_dir,
+        "best_candidates_loss_vs_iteration_log",
+        log_y=True,
+    )
+    _plot_best_metric(
+        all_results,
+        best_rows,
         "wall_time",
         "loss",
-        f"{title}: loss vs wall-clock time",
-        "Wall-clock time (s)",
-        "Training loss (MSE)",
+        r"Four-bit parity benchmark: training loss over time",
+        r"Wall-clock time $t$ (s)",
+        r"Training loss $\mathcal{L}_{\mathrm{MSE}}(\theta)$",
         output_dir,
         "best_candidates_loss_vs_time",
     )

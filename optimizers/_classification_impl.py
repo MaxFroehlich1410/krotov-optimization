@@ -1,27 +1,18 @@
-"""Optimizers for the two-moons VQC benchmark.
+"""Optimizers for the paper classification benchmarks.
 
 Implemented optimizers
 ----------------------
-- ``krotov_online``: original single-sample sequential gate update baseline
-- ``krotov_batch``: full-batch Krotov-inspired update aligned with mean BCE
-- ``krotov_minibatch``: optional mini-batch variant of the batch update
-- ``adam``: Adam with full-batch exact gate-state backpropagation gradients
-- ``lbfgs``: L-BFGS-B with exact gate-state backpropagation gradients
-- ``qng``: Quantum Natural Gradient with Fubini-Study metric tensor
+- ``krotov_online``: single-sample sequential stale-adjoint update baseline.
+- ``krotov_batch``: full-batch Krotov-inspired update equal to the empirical gradient.
+- ``krotov_minibatch``: optional mini-batch variant of the batch update.
+- ``krotov_hybrid``: online-to-batch schedule used in the paper figures.
+- ``lbfgs``: SciPy L-BFGS-B with exact gate-state backpropagation gradients.
 
 Accounting convention
 ---------------------
-Every trace logs the following cumulative counters:
-
-- ``sample_forward_passes``: number of single-sample forward propagations
-- ``sample_backward_passes``: number of single-sample adjoint propagations
-- ``full_loss_evaluations``: number of mean-loss evaluations
-- ``gradient_evaluations``: number of optimizer update-direction evaluations
-- ``cost_units``: ``sample_forward_passes + sample_backward_passes``
-
-``cost_units`` is the main fair comparison axis across optimizers. The legacy
-``func_evals`` field is retained as an alias of ``cost_units`` so existing
-downstream code does not break.
+Every trace logs cumulative forward, backward, loss, gradient, and cost-unit counters.
+``cost_units`` equals ``sample_forward_passes + sample_backward_passes`` and is retained
+as ``func_evals`` for compatibility with older plotting code.
 """
 
 import time
@@ -54,10 +45,26 @@ TRACE_FIELDS = (
 
 
 def _init_trace():
+    """Create an empty optimizer trace dictionary.
+
+    arg:
+    - None.
+
+    out:
+    - Empty trace dictionary.
+    """
     return {key: [] for key in TRACE_FIELDS}
 
 
 def _init_counters():
+    """Create zeroed optimizer accounting counters.
+
+    arg:
+    - None.
+
+    out:
+    - Zeroed counter dictionary.
+    """
     return {
         "sample_forward_passes": 0,
         "sample_backward_passes": 0,
@@ -67,16 +74,46 @@ def _init_counters():
 
 
 def _apply_counter_delta(counters, delta):
+    """Add one counter delta dictionary into cumulative counters.
+
+    arg:
+    - ``counters``: optimizer accounting counters.
+    - ``delta``: counter increments.
+
+    out:
+    - None; mutates ``counters`` in place.
+    """
     for key in counters:
         counters[key] += int(delta.get(key, 0))
 
 
 def _current_cost_units(counters):
+    """Return the current cumulative simulation cost units.
+
+    arg:
+    - ``counters``: optimizer accounting counters.
+
+    out:
+    - Integer cumulative cost-unit count.
+    """
     return counters["sample_forward_passes"] + counters["sample_backward_passes"]
 
 
 def _compute_metrics(model, params, X_train, y_train, X_test, y_test, counters):
-    """Compute train/test metrics and account for forward-only evaluations."""
+    """Compute train and test metrics while updating accounting counters.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``counters``: optimizer accounting counters.
+
+    out:
+    - Tuple containing train loss, train accuracy, and test accuracy.
+    """
     train_loss = model.loss(params, X_train, y_train)
     _apply_counter_delta(
         counters,
@@ -109,7 +146,25 @@ def _append_trace(
     gradient_norm=np.nan,
     contribution_variance=np.nan,
 ):
-    """Append a single checkpoint to the optimizer trace."""
+    """Append one optimizer checkpoint to a trace dictionary.
+
+    arg:
+    - ``trace``: optimizer trace dictionary.
+    - ``counters``: optimizer accounting counters.
+    - ``step``: input value for this function.
+    - ``phase``: input value for this function.
+    - ``wall_time``: input value for this function.
+    - ``train_loss``: input value for this function.
+    - ``train_acc``: input value for this function.
+    - ``test_acc``: input value for this function.
+    - ``step_size``: input value for this function.
+    - ``update_norm``: input value for this function.
+    - ``gradient_norm``: input value for this function.
+    - ``contribution_variance``: input value for this function.
+
+    out:
+    - None; mutates ``trace`` in place.
+    """
     trace["loss"].append(float(train_loss))
     trace["train_acc"].append(float(train_acc))
     trace["test_acc"].append(float(test_acc))
@@ -130,7 +185,17 @@ def _append_trace(
 
 
 def _krotov_step_size(base_step_size, iteration, schedule="constant", decay=0.0):
-    """Return the scheduled Krotov step size for iteration ``iteration``."""
+    """Compute the scheduled Krotov step size.
+
+    arg:
+    - ``base_step_size``: input value for this function.
+    - ``iteration``: input value for this function.
+    - ``schedule``: input value for this function.
+    - ``decay``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     exponent = max(iteration - 1, 0)
     if schedule == "constant":
         return base_step_size
@@ -149,12 +214,18 @@ def _select_training_batch(
     batch_size=None,
     switch_iteration=0,
 ):
-    """Return the active training subset for an optimizer iteration.
+    """Select the active training subset for one iteration.
 
-    When ``batch_size`` and ``switch_iteration`` are enabled, the first
-    ``switch_iteration`` updates use deterministic mini-batches sampled from a
-    fresh per-iteration permutation. Later iterations fall back to the full
-    training set and keep the legacy phase name.
+    arg:
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``iteration``: input value for this function.
+    - ``phase_name``: input value for this function.
+    - ``batch_size``: input value for this function.
+    - ``switch_iteration``: input value for this function.
+
+    out:
+    - Computed helper value.
     """
     if batch_size is None:
         return X_train, y_train, phase_name
@@ -172,7 +243,17 @@ def _select_training_batch(
 
 
 def _should_early_stop(trace, patience, min_delta, warmup):
-    """Return ``True`` when the loss has plateaued for long enough."""
+    """Decide whether recent losses satisfy early stopping.
+
+    arg:
+    - ``trace``: optimizer trace dictionary.
+    - ``patience``: input value for this function.
+    - ``min_delta``: input value for this function.
+    - ``warmup``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     if patience <= 0 or len(trace["step"]) <= 1:
         return False
 
@@ -190,27 +271,17 @@ def _should_early_stop(trace, patience, min_delta, warmup):
 
 
 def _krotov_terminal_costate(model, final_state, y, params=None, x=None):
-    """Return the BCE terminal co-state for a single sample.
+    """Compute a terminal costate using the model-specific rule when available.
 
-    Let
+    arg:
+    - ``model``: model instance.
+    - ``final_state``: final statevector.
+    - ``y``: target labels or one target label.
+    - ``params``: model parameter vector.
+    - ``x``: single input sample.
 
-    - ``z = <psi|O|psi>``
-    - ``p = (z + 1) / 2``
-    - ``L = -y log p - (1-y) log(1-p)``
-
-    The Wirtinger derivative with respect to the complex-conjugated state is
-
-    ``dL/dpsi* = (dL/dp) * (dp/dz) * (dz/dpsi*)``
-
-    where ``dp/dz = 1/2`` and, for Hermitian ``O``,
-    ``dz/dpsi* = O|psi>``. Therefore
-
-    ``chi_T = dL/dpsi* = 0.5 * (dL/dp) * O|psi>``.
-
-    The previous implementation missed the factor ``1/2``. That only rescales
-    the resulting Krotov update direction, so it is equivalent to using a step
-    size twice as large. We fix the co-state here and keep the learning rate
-    explicit and configurable.
+    out:
+    - Computed value.
     """
     if hasattr(model, "terminal_costate"):
         if params is None or x is None:
@@ -225,7 +296,15 @@ def _krotov_terminal_costate(model, final_state, y, params=None, x=None):
 
 
 def _build_costates(gates, chi_terminal):
-    """Backward-propagate the terminal co-state through the gate sequence."""
+    """Backward-propagate a terminal costate through a gate sequence.
+
+    arg:
+    - ``gates``: input value for this function.
+    - ``chi_terminal``: input value for this function.
+
+    out:
+    - Computed helper value.
+    """
     n_gates = len(gates)
     chi_states = [None] * (n_gates + 1)
     chi_states[n_gates] = chi_terminal
@@ -236,7 +315,17 @@ def _build_costates(gates, chi_terminal):
 
 
 def _sample_krotov_contribution(model, params, x, y):
-    """Compute one sample's gate-wise Krotov contribution at fixed params."""
+    """Compute one sample gate-wise Krotov contribution.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``x``: single input sample.
+    - ``y``: target labels or one target label.
+
+    out:
+    - Computed value.
+    """
     gates, fwd_states = model.get_gate_sequence_and_states(params, x)
     chi_states = _build_costates(
         gates, _krotov_terminal_costate(model, fwd_states[-1], y, params=params, x=x)
@@ -254,7 +343,17 @@ def _sample_krotov_contribution(model, params, x, y):
 
 
 def _krotov_contribution_batch(model, params, X, y):
-    """Average per-sample Krotov contributions over a batch."""
+    """Average Krotov contributions over a batch.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X``: input batch.
+    - ``y``: target labels or one target label.
+
+    out:
+    - Computed value.
+    """
     contributions = np.zeros((len(X), len(params)), dtype=float)
     for idx, (x_i, y_i) in enumerate(zip(X, y)):
         contributions[idx] = _sample_krotov_contribution(model, params, x_i, y_i)
@@ -272,15 +371,19 @@ def _krotov_contribution_batch(model, params, X, y):
 
 def _krotov_single_sample_update(model, params, x, y, step_size,
                                    scaling_strategy=None, gate_meta_lookup=None):
-    """Original sequential single-sample Krotov update with optional scaling.
+    """Apply one stale-adjoint single-sample Krotov update.
 
-    Backward states are computed once with the old parameters and then reused
-    while parameters are updated gate-by-gate. This preserves the original
-    stale-adjoint online update as the benchmark baseline.
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``x``: single input sample.
+    - ``y``: target labels or one target label.
+    - ``step_size``: input value for this function.
+    - ``scaling_strategy``: input value for this function.
+    - ``gate_meta_lookup``: input value for this function.
 
-    When *scaling_strategy* is provided, each gate-local gradient is multiplied
-    by the strategy's per-parameter factor before the parameter update.
-    ``sample_contribution`` always stores the raw (unscaled) gradient signal.
+    out:
+    - Computed value.
     """
     gates, fwd_states = model.get_gate_sequence_and_states(params, x)
     chi_states = _build_costates(
@@ -323,6 +426,20 @@ def _krotov_single_sample_update(model, params, x, y, step_size,
 
 
 def _print_progress(name, step, loss, train_acc, test_acc, step_size, cost_units):
+    """Print a compact optimizer progress line.
+
+    arg:
+    - ``name``: name string.
+    - ``step``: input value for this function.
+    - ``loss``: input value for this function.
+    - ``train_acc``: input value for this function.
+    - ``test_acc``: input value for this function.
+    - ``step_size``: input value for this function.
+    - ``cost_units``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     print(
         f"  {name} step {step:3d}: loss={loss:.4f} acc={train_acc:.3f} "
         f"test_acc={test_acc:.3f} step_size={step_size:.4f} cost={cost_units}"
@@ -330,7 +447,15 @@ def _print_progress(name, step, loss, train_acc, test_acc, step_size, cost_units
 
 
 def _resolve_krotov_settings(config, mode):
-    """Resolve per-optimizer Krotov settings while preserving legacy fallbacks."""
+    """Resolve Krotov phase settings from runner configuration.
+
+    arg:
+    - ``config``: runner configuration.
+    - ``mode``: input value for this function.
+
+    out:
+    - Computed helper value.
+    """
     if mode == "online":
         return (
             getattr(config, "krotov_online_step_size", config.krotov_step_size),
@@ -360,7 +485,21 @@ def _resolve_krotov_settings(config, mode):
 
 def _run_krotov_online_epoch(model, params, X_train, y_train, step_size, iteration_seed,
                               scaling_strategy=None, gate_meta_lookup=None):
-    """Apply one online Krotov pass over the full training set."""
+    """Apply one online Krotov pass over the training set.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``step_size``: input value for this function.
+    - ``iteration_seed``: input value for this function.
+    - ``scaling_strategy``: input value for this function.
+    - ``gate_meta_lookup``: input value for this function.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     params_before = params.copy()
     rng = np.random.RandomState(iteration_seed)
     perm = rng.permutation(len(X_train))
@@ -409,7 +548,21 @@ def _run_krotov_online_epoch(model, params, X_train, y_train, step_size, iterati
 
 def _run_krotov_batch_epoch(model, params, X_train, y_train, step_size,
                              scaling_strategy=None, gate_indices=None, gate_metadata=None):
-    """Apply one full-batch Krotov-inspired update with optional scaling."""
+    """Apply one full-batch Krotov update.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``step_size``: input value for this function.
+    - ``scaling_strategy``: input value for this function.
+    - ``gate_indices``: indices of gate-supported parameters.
+    - ``gate_metadata``: input value for this function.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     mean_contribution, contribution_variance, counter_delta = _krotov_contribution_batch(
         model, params, X_train, y_train
     )
@@ -465,7 +618,27 @@ def train_krotov_online(
     early_stopping_min_delta=0.0,
     early_stopping_warmup=0,
 ):
-    """Train with the original online stale-adjoint Krotov update."""
+    """Train with the original online stale-adjoint Krotov update.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``max_iterations``: input value for this function.
+    - ``step_size``: input value for this function.
+    - ``lr_schedule``: input value for this function.
+    - ``decay``: input value for this function.
+    - ``early_stopping``: input value for this function.
+    - ``early_stopping_patience``: input value for this function.
+    - ``early_stopping_min_delta``: input value for this function.
+    - ``early_stopping_warmup``: input value for this function.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     trace = _init_trace()
     counters = _init_counters()
     t0 = time.time()
@@ -542,11 +715,24 @@ def train_krotov_batch(
 ):
     """Train with a full-batch Krotov-inspired update.
 
-    Each outer iteration computes the gate-wise contribution for every training
-    sample at the current parameters, averages those contributions, and updates
-    all parameters once. This aligns the update direction with the benchmark's
-    full-batch mean BCE objective and avoids the stale-adjoint sequential drift
-    of the online baseline.
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``max_iterations``: input value for this function.
+    - ``step_size``: input value for this function.
+    - ``lr_schedule``: input value for this function.
+    - ``decay``: input value for this function.
+    - ``early_stopping``: input value for this function.
+    - ``early_stopping_patience``: input value for this function.
+    - ``early_stopping_min_delta``: input value for this function.
+    - ``early_stopping_warmup``: input value for this function.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
     """
     trace = _init_trace()
     counters = _init_counters()
@@ -623,7 +809,28 @@ def train_krotov_minibatch(
     early_stopping_min_delta=0.0,
     early_stopping_warmup=0,
 ):
-    """Train with a mini-batch Krotov-inspired update."""
+    """Train with a mini-batch Krotov-inspired update.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``max_iterations``: input value for this function.
+    - ``step_size``: input value for this function.
+    - ``batch_size``: input value for this function.
+    - ``lr_schedule``: input value for this function.
+    - ``decay``: input value for this function.
+    - ``early_stopping``: input value for this function.
+    - ``early_stopping_patience``: input value for this function.
+    - ``early_stopping_min_delta``: input value for this function.
+    - ``early_stopping_warmup``: input value for this function.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     trace = _init_trace()
     counters = _init_counters()
     t0 = time.time()
@@ -696,94 +903,24 @@ def train_krotov_minibatch(
     return params, trace
 
 
-def train_adam(
-    model,
-    params,
-    X_train,
-    y_train,
-    X_test,
-    y_test,
-    max_iterations=200,
-    lr=0.05,
-    batch_size=None,
-    switch_iteration=0,
-):
-    """Train using Adam with exact BCE gradients.
-
-    By default every step uses the full training set. When ``batch_size`` and
-    ``switch_iteration`` are provided, the first ``switch_iteration`` updates
-    use mini-batch gradients and later iterations revert to the original
-    full-batch Adam rule.
-    """
-    trace = _init_trace()
-    counters = _init_counters()
-
-    m = np.zeros_like(params)
-    v = np.zeros_like(params)
-    beta1, beta2, eps_adam = 0.9, 0.999, 1e-8
-
-    t0 = time.time()
-    tl, ta, tea = _compute_metrics(model, params, X_train, y_train, X_test, y_test, counters)
-    _append_trace(
-        trace,
-        counters,
-        0,
-        "init",
-        0.0,
-        tl,
-        ta,
-        tea,
-        step_size=0.0,
-        update_norm=0.0,
-        gradient_norm=0.0,
-        contribution_variance=np.nan,
-    )
-
-    for it in range(1, max_iterations + 1):
-        grad_X, grad_y, phase = _select_training_batch(
-            X_train,
-            y_train,
-            it,
-            "adam",
-            batch_size=batch_size,
-            switch_iteration=switch_iteration,
-        )
-        grad, grad_stats = model.loss_gradient(params, grad_X, grad_y)
-        _apply_counter_delta(counters, grad_stats)
-        counters["gradient_evaluations"] += 1
-
-        m = beta1 * m + (1.0 - beta1) * grad
-        v = beta2 * v + (1.0 - beta2) * grad**2
-        m_hat = m / (1.0 - beta1**it)
-        v_hat = v / (1.0 - beta2**it)
-        update = lr * m_hat / (np.sqrt(v_hat) + eps_adam)
-        params = params - update
-
-        tl, ta, tea = _compute_metrics(model, params, X_train, y_train, X_test, y_test, counters)
-        _append_trace(
-            trace,
-            counters,
-            it,
-            phase,
-            time.time() - t0,
-            tl,
-            ta,
-            tea,
-            step_size=lr,
-            update_norm=float(np.linalg.norm(update)),
-            gradient_norm=float(np.linalg.norm(grad)),
-            contribution_variance=np.nan,
-        )
-
-        if it % 20 == 0 or it == 1:
-            _print_progress("Adam", it, tl, ta, tea, lr, trace["cost_units"][-1])
-
-    return params, trace
-
-
 def train_lbfgs(model, params, X_train, y_train, X_test, y_test, max_iterations=200,
                 maxcor=20, gtol=1e-7):
-    """Train using L-BFGS-B with exact full-batch BCE gradients."""
+    """Train using L-BFGS-B with exact full-batch model gradients.
+
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``max_iterations``: input value for this function.
+    - ``maxcor``: input value for this function.
+    - ``gtol``: input value for this function.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     trace = _init_trace()
     counters = _init_counters()
     step_counter = [0]
@@ -808,6 +945,14 @@ def train_lbfgs(model, params, X_train, y_train, X_test, y_test, max_iterations=
     )
 
     def objective_and_grad(p):
+        """Evaluate the L-BFGS-B objective and gradient.
+
+        arg:
+        - ``p``: input value for this function.
+
+        out:
+        - Computed value.
+        """
         loss = model.loss(p, X_train, y_train)
         _apply_counter_delta(
             counters,
@@ -825,6 +970,14 @@ def train_lbfgs(model, params, X_train, y_train, X_test, y_test, max_iterations=
         return loss, grad
 
     def callback(xk):
+        """Record one accepted L-BFGS-B iteration.
+
+        arg:
+        - ``xk``: input value for this function.
+
+        out:
+        - Computed value.
+        """
         step_counter[0] += 1
         tl, ta, tea = _compute_metrics(model, xk, X_train, y_train, X_test, y_test, counters)
         update_norm = float(np.linalg.norm(xk - previous_point[0]))
@@ -891,16 +1044,31 @@ def train_krotov_hybrid(
 ):
     """Train with an online-then-batch Krotov schedule.
 
-    The online phase uses the original sequential stale-adjoint rule for the
-    first ``switch_iteration`` outer iterations. The batch phase then switches
-    to the full-batch objective-aligned Krotov update. Each phase keeps its own
-    schedule counter, so the batch phase starts at its configured step size when
-    the switch happens.
+    arg:
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``max_iterations``: input value for this function.
+    - ``switch_iteration``: input value for this function.
+    - ``online_step_size``: input value for this function.
+    - ``batch_step_size``: input value for this function.
+    - ``online_schedule``: input value for this function.
+    - ``batch_schedule``: input value for this function.
+    - ``online_decay``: input value for this function.
+    - ``batch_decay``: input value for this function.
+    - ``early_stopping``: input value for this function.
+    - ``early_stopping_patience``: input value for this function.
+    - ``early_stopping_min_delta``: input value for this function.
+    - ``early_stopping_warmup``: input value for this function.
+    - ``scaling_mode``: input value for this function.
+    - ``scaling_apply_phase``: input value for this function.
+    - ``scaling_config``: input value for this function.
 
-    When *scaling_mode* is not ``"none"``, gate-supported updates are multiplied
-    by per-parameter factors computed by the chosen scaling strategy.
-    *scaling_apply_phase* controls whether scaling is active during the online
-    phase, the batch phase, or both.
+    out:
+    - Optimizer result, trace, or result dictionary.
     """
     if scaling_apply_phase not in SCALING_APPLY_PHASES:
         raise ValueError(
@@ -1016,230 +1184,22 @@ def train_krotov_hybrid(
     return params, trace
 
 
-def _compute_state_derivatives(model, params, x):
-    """Compute d|psi>/d(theta_k) for each gate parameter for a single sample.
-
-    For gate *g* controlled by parameter *k* with generator ``G_k`` the
-    state derivative is
-
-        d|psi>/d(theta_k) = U_after_g @ G_k @ |phi_{g+1}>
-
-    where ``U_after_g`` is the product of all unitaries applied after gate *g*
-    and ``|phi_{g+1}>`` is the forward state just after gate *g*.
-
-    Returns
-    -------
-    dpsi : dict[int, ndarray]
-        Mapping from parameter index to the derivative of the final quantum
-        state with respect to that parameter.
-    final_state : ndarray
-        The final quantum state |psi>.
-    """
-    gates, fwd_states = model.get_gate_sequence_and_states(params, x)
-    final_state = fwd_states[-1]
-    n_gates = len(gates)
-
-    if n_gates == 0:
-        return {}, final_state
-
-    dim = len(final_state)
-
-    # suffix_after[g] = G_{N-1} @ ... @ G_{g+1}  (gates applied after gate g)
-    suffix_after = [None] * n_gates
-    suffix_after[n_gates - 1] = np.eye(dim, dtype=complex)
-    for g in range(n_gates - 2, -1, -1):
-        suffix_after[g] = suffix_after[g + 1] @ gates[g + 1][0]
-
-    dpsi = {}
-    for g, (_, pidx) in enumerate(gates):
-        if pidx is None:
-            continue
-        gen = model.gate_derivative_generator(pidx, x)
-        dpsi[pidx] = suffix_after[g] @ (gen @ fwd_states[g + 1])
-
-    return dpsi, final_state
-
-
-def _compute_metric_tensor(model, params, X, gate_indices, approx=None, lam=0.0):
-    """Compute the average Fubini-Study metric tensor over a batch.
-
-    The metric tensor element for gate parameters *i* and *j* is
-
-        g_{ij} = Re[ <d_i psi | d_j psi> - <d_i psi | psi><psi | d_j psi> ]
-
-    averaged over all samples in *X*.
-
-    Parameters
-    ----------
-    model : model instance
-        QML model exposing ``get_gate_sequence_and_states`` and
-        ``gate_derivative_generator``.
-    params : ndarray
-        Current parameter values.
-    X : ndarray
-        Training inputs (one row per sample).
-    gate_indices : array-like of int
-        Indices of the quantum (gate) parameters.
-    approx : {None, "diag"}, optional
-        ``None`` for the full metric tensor, ``"diag"`` for the diagonal
-        approximation only.
-    lam : float
-        Tikhonov regularisation: ``G + lam * I``.
-
-    Returns
-    -------
-    MT : ndarray, shape ``(n_gate, n_gate)``
-        Regularised metric tensor.
-    stats : dict
-        Cost-accounting counters.
-    """
-    n_gate = len(gate_indices)
-    empty_stats = {
-        "sample_forward_passes": 0,
-        "sample_backward_passes": 0,
-        "full_loss_evaluations": 0,
-        "gradient_evaluations": 0,
-    }
-    if n_gate == 0:
-        return np.empty((0, 0)), empty_stats
-
-    MT_sum = np.zeros((n_gate, n_gate), dtype=float)
-
-    for x in X:
-        dpsi, final_state = _compute_state_derivatives(model, params, x)
-
-        dpsi_vecs = []
-        overlaps = []
-        for idx in gate_indices:
-            vec = dpsi.get(int(idx), np.zeros_like(final_state))
-            dpsi_vecs.append(vec)
-            overlaps.append(final_state.conj() @ vec)
-
-        overlaps = np.asarray(overlaps, dtype=complex)
-
-        if approx == "diag":
-            for i in range(n_gate):
-                inner = np.real(dpsi_vecs[i].conj() @ dpsi_vecs[i])
-                correction = np.real(np.abs(overlaps[i]) ** 2)
-                MT_sum[i, i] += inner - correction
-        else:
-            for i in range(n_gate):
-                for j in range(i, n_gate):
-                    inner = np.real(dpsi_vecs[i].conj() @ dpsi_vecs[j])
-                    correction = np.real(overlaps[i].conj() * overlaps[j])
-                    val = inner - correction
-                    MT_sum[i, j] += val
-                    if i != j:
-                        MT_sum[j, i] += val
-
-    MT = MT_sum / len(X)
-    MT += lam * np.eye(n_gate)
-
-    stats = {
-        "sample_forward_passes": len(X),
-        "sample_backward_passes": len(X),
-        "full_loss_evaluations": 0,
-        "gradient_evaluations": 0,
-    }
-    return MT, stats
-
-
-def train_qng(
-    model,
-    params,
-    X_train,
-    y_train,
-    X_test,
-    y_test,
-    max_iterations=200,
-    lr=0.01,
-    lam=0.01,
-    approx=None,
-    batch_size=None,
-    switch_iteration=0,
-):
-    """Train using Quantum Natural Gradient with exact BCE gradients.
-
-    The Fubini-Study metric tensor is recomputed at every iteration on the same
-    data used for the loss gradient. By default this is the full training set.
-    When ``batch_size`` and ``switch_iteration`` are provided, the first
-    ``switch_iteration`` updates use mini-batches for both the gradient and the
-    metric tensor before reverting to the original full-batch QNG rule.
-
-    Non-gate (classical) parameters receive a standard gradient-descent update
-    at the same learning rate.
-    """
-    trace = _init_trace()
-    counters = _init_counters()
-    t0 = time.time()
-
-    if hasattr(model, "gate_parameter_indices"):
-        gate_indices = np.asarray(model.gate_parameter_indices(), dtype=int)
-    else:
-        gate_indices = np.arange(len(params), dtype=int)
-
-    nongate_indices = (
-        np.asarray(model.nongate_parameter_indices(), dtype=int)
-        if hasattr(model, "nongate_parameter_indices")
-        else np.array([], dtype=int)
-    )
-
-    tl, ta, tea = _compute_metrics(
-        model, params, X_train, y_train, X_test, y_test, counters
-    )
-    _append_trace(
-        trace, counters, 0, "init", 0.0, tl, ta, tea,
-        step_size=0.0, update_norm=0.0, gradient_norm=0.0,
-        contribution_variance=np.nan,
-    )
-
-    for it in range(1, max_iterations + 1):
-        grad_X, grad_y, phase = _select_training_batch(
-            X_train,
-            y_train,
-            it,
-            "qng",
-            batch_size=batch_size,
-            switch_iteration=switch_iteration,
-        )
-        grad, grad_stats = model.loss_gradient(params, grad_X, grad_y)
-        _apply_counter_delta(counters, grad_stats)
-        counters["gradient_evaluations"] += 1
-
-        MT, mt_stats = _compute_metric_tensor(
-            model, params, grad_X, gate_indices, approx=approx, lam=lam,
-        )
-        _apply_counter_delta(counters, mt_stats)
-
-        update = np.zeros_like(params)
-        if len(gate_indices) > 0:
-            MT_inv = np.linalg.pinv(MT)
-            update[gate_indices] = lr * (MT_inv @ grad[gate_indices])
-        if len(nongate_indices) > 0:
-            update[nongate_indices] = lr * grad[nongate_indices]
-
-        params = params - update
-
-        tl, ta, tea = _compute_metrics(
-            model, params, X_train, y_train, X_test, y_test, counters
-        )
-        _append_trace(
-            trace, counters, it, phase, time.time() - t0, tl, ta, tea,
-            step_size=lr, update_norm=float(np.linalg.norm(update)),
-            gradient_norm=float(np.linalg.norm(grad)),
-            contribution_variance=np.nan,
-        )
-
-        if it % 20 == 0 or it == 1:
-            _print_progress(
-                "QNG", it, tl, ta, tea, lr, trace["cost_units"][-1]
-            )
-
-    return params, trace
-
-
 def run_optimizer(name, model, params, X_train, y_train, X_test, y_test, config):
-    """Run a named optimizer and return ``(final_params, trace)``."""
+    """Dispatch to one named optimizer implementation.
+
+    arg:
+    - ``name``: name string.
+    - ``model``: model instance.
+    - ``params``: model parameter vector.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+    - ``config``: runner configuration.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     if name == "krotov_online":
         step_size, lr_schedule, decay = _resolve_krotov_settings(config, "online")
         return train_krotov_online(
@@ -1330,20 +1290,6 @@ def run_optimizer(name, model, params, X_train, y_train, X_test, y_test, config)
             scaling_config=getattr(config, "hybrid_scaling_config", None),
         )
 
-    if name == "adam":
-        return train_adam(
-            model,
-            params,
-            X_train,
-            y_train,
-            X_test,
-            y_test,
-            max_iterations=config.max_iterations,
-            lr=config.adam_lr,
-            batch_size=getattr(config, "adam_batch_size", None),
-            switch_iteration=getattr(config, "adam_switch_iteration", 0),
-        )
-
     if name == "lbfgs":
         return train_lbfgs(
             model,
@@ -1355,22 +1301,6 @@ def run_optimizer(name, model, params, X_train, y_train, X_test, y_test, config)
             max_iterations=config.lbfgs_maxiter,
             maxcor=getattr(config, "lbfgs_maxcor", 20),
             gtol=getattr(config, "lbfgs_gtol", 1e-7),
-        )
-
-    if name == "qng":
-        return train_qng(
-            model,
-            params,
-            X_train,
-            y_train,
-            X_test,
-            y_test,
-            max_iterations=config.max_iterations,
-            lr=config.qng_lr,
-            lam=config.qng_lam,
-            approx=getattr(config, "qng_approx", None),
-            batch_size=getattr(config, "qng_batch_size", None),
-            switch_iteration=getattr(config, "qng_switch_iteration", 0),
         )
 
     raise ValueError(f"Unknown optimizer: {name}")

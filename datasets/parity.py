@@ -1,4 +1,11 @@
-"""4-bit parity dataset helpers."""
+"""4-bit parity dataset helpers for the parity benchmark.
+
+Contents
+--------
+- Construction of the complete four-bit parity truth table.
+- Repeated random train/test splits for quick demos.
+- Leakage-safe unique train/test splits used in the paper sweep.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +14,14 @@ from sklearn.model_selection import train_test_split
 
 
 def _parity_truth_table():
+    """Return the complete four-bit parity truth table.
+
+    arg:
+    - None.
+
+    out:
+    - Computed value.
+    """
     bitstrings = np.array(
         [[(value >> shift) & 1 for shift in range(3, -1, -1)] for value in range(16)],
         dtype=int,
@@ -18,8 +33,13 @@ def _parity_truth_table():
 def generate_parity_4bit(test_fraction=0.25, seed=42, repeats=1):
     """Return a train/test split for 4-bit parity classification.
 
-    Samples are bitstrings in ``{0,1}^4`` and labels follow the PennyLane demo
-    convention: odd parity maps to ``+1`` and even parity maps to ``-1``.
+    arg:
+    - ``test_fraction``: input value for this function.
+    - ``seed``: random seed.
+    - ``repeats``: input value for this function.
+
+    out:
+    - Generated dataset arrays.
     """
 
     if repeats <= 0:
@@ -42,8 +62,13 @@ def generate_parity_4bit(test_fraction=0.25, seed=42, repeats=1):
 def generate_parity_4bit_unique_split(train_size=10, test_size=6, seed=42):
     """Return a leakage-free split over unique 4-bit inputs.
 
-    The 16 unique bitstrings are split directly, so no bitstring appears in both
-    train and test. Labels follow odd parity -> ``+1`` and even parity -> ``-1``.
+    arg:
+    - ``train_size``: input value for this function.
+    - ``test_size``: input value for this function.
+    - ``seed``: random seed.
+
+    out:
+    - Generated dataset arrays.
     """
 
     if train_size <= 0 or test_size <= 0:

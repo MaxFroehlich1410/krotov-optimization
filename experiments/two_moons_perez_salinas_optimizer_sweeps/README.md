@@ -12,6 +12,8 @@ Defaults:
 - `test_fraction=0.3`
 - `seeds=0 1 2`
 - `max_iterations=20`
+- optimizers: native L-BFGS, Hybrid Krotov, and the PennyLane first-order
+  baselines
 
 The script explicitly aborts if the train/test split contains duplicate points.
 It also checkpoints after every completed optimization run by updating:
@@ -26,4 +28,15 @@ python3 -m experiments.two_moons_perez_salinas_optimizer_sweeps.run \
   --num-shards 4 \
   --shard-index 0 \
   --run-name shard0
+```
+
+Regenerate the paper-style loss curves from completed shard outputs:
+
+```bash
+python3 -m experiments.two_moons_perez_salinas_optimizer_sweeps.plot_results \
+  --inputs experiments/two_moons_perez_salinas_optimizer_sweeps/results/<run0>/raw_results.json \
+           experiments/two_moons_perez_salinas_optimizer_sweeps/results/<run1>/raw_results.json \
+           experiments/two_moons_perez_salinas_optimizer_sweeps/results/<run2>/raw_results.json \
+           experiments/two_moons_perez_salinas_optimizer_sweeps/results/<run3>/raw_results.json \
+  --output-dir experiments/two_moons_perez_salinas_optimizer_sweeps/results/merged_summary
 ```

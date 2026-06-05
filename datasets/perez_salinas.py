@@ -1,4 +1,11 @@
-"""Dataset generators for the Perez-Salinas data re-uploading benchmarks."""
+"""Perez-Salinas synthetic dataset generators for data re-uploading benchmarks.
+
+Contents
+--------
+- Paper-style benchmark presets for the crown and related problems.
+- Problem-name normalization and supported class-count metadata.
+- Deterministic train/test generation with optional duplicate checks upstream.
+"""
 
 from __future__ import annotations
 
@@ -17,10 +24,26 @@ PROBLEM_DEFAULT_SAMPLES = {
 
 
 def available_perez_salinas_problems():
+    """Return available perez salinas problems.
+
+    arg:
+    - None.
+
+    out:
+    - Computed value.
+    """
     return tuple(PROBLEM_DEFAULT_SAMPLES)
 
 
 def perez_salinas_problem_num_classes(problem):
+    """Return Perez-Salinas salinas problem num classes.
+
+    arg:
+    - ``problem``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     problem_key = _normalise_problem_name(problem)
     if problem_key in {"circle", "non_convex", "crown"}:
         return 2
@@ -39,7 +62,17 @@ def perez_salinas_benchmark_preset(
     n_layers=8,
     use_entanglement=True,
 ):
-    """Return a reusable benchmark preset for the paper-style model."""
+    """Return a reusable benchmark preset for the paper-style model.
+
+    arg:
+    - ``problem``: input value for this function.
+    - ``n_qubits``: number of qubits.
+    - ``n_layers``: number of circuit layers.
+    - ``use_entanglement``: whether to include entangling gates.
+
+    out:
+    - Computed value.
+    """
     problem_key = _normalise_problem_name(problem)
     return {
         "problem": problem_key,
@@ -52,7 +85,14 @@ def perez_salinas_benchmark_preset(
 
 
 def perez_salinas_4q8l_preset(problem="non_convex"):
-    """Return a practical default benchmark preset for the paper model."""
+    """Return a practical default benchmark preset for the paper model.
+
+    arg:
+    - ``problem``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     return perez_salinas_benchmark_preset(
         problem=problem,
         n_qubits=4,
@@ -69,9 +109,14 @@ def generate_perez_salinas_dataset(
 ):
     """Generate one of the paper's synthetic classification tasks.
 
-    The geometry and label assignment follow the companion reference code.
-    Samples are drawn uniformly from ``[-1, 1]^2`` and then split into train
-    and test partitions with stratification.
+    arg:
+    - ``problem``: input value for this function.
+    - ``n_samples``: input value for this function.
+    - ``test_fraction``: input value for this function.
+    - ``seed``: random seed.
+
+    out:
+    - Generated dataset arrays.
     """
 
     problem_key = _normalise_problem_name(problem)
@@ -95,6 +140,14 @@ def generate_perez_salinas_dataset(
 
 
 def _normalise_problem_name(problem):
+    """Normalize a Perez-Salinas problem name.
+
+    arg:
+    - ``problem``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     key = str(problem).strip().lower().replace("-", "_").replace(" ", "_")
     if key not in PROBLEM_DEFAULT_SAMPLES:
         raise ValueError(
@@ -105,10 +158,28 @@ def _normalise_problem_name(problem):
 
 
 def _sample_square(rng):
+    """Sample one point uniformly from the square domain.
+
+    arg:
+    - ``rng``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     return 2.0 * rng.rand(2) - 1.0
 
 
 def _generate_problem_samples(problem, n_samples, rng):
+    """Generate features and labels for one Perez-Salinas problem.
+
+    arg:
+    - ``problem``: input value for this function.
+    - ``n_samples``: input value for this function.
+    - ``rng``: input value for this function.
+
+    out:
+    - Generated dataset arrays.
+    """
     X = np.empty((n_samples, 2), dtype=float)
     y = np.empty(n_samples, dtype=int)
 

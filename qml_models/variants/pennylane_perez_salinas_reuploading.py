@@ -1,17 +1,15 @@
-"""PennyLane implementation of the Perez-Salinas data re-uploading classifier."""
+"""PennyLane Perez-Salinas classifier used for baseline optimizers.
+
+Contents
+--------
+- PennyLane mirror of the native re-uploading architecture.
+- Weighted-fidelity loss and affine classical head behavior.
+- Metric tensor helper used by PennyLane optimizer experiments.
+"""
 
 from __future__ import annotations
 
-import os
-import sys
-
 import numpy as np
-
-VENDOR_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "vendor", "pennylane")
-)
-if VENDOR_DIR not in sys.path:
-    sys.path.insert(0, VENDOR_DIR)
 
 import pennylane as qml
 from pennylane import numpy as pnp
@@ -38,6 +36,21 @@ class PennyLanePerezSalinasReuploadingModel:
         loss_mode="weighted_fidelity",
         interface="autograd",
     ):
+        """Initialize the object.
+
+        arg:
+        - ``n_qubits``: number of qubits.
+        - ``n_layers``: number of circuit layers.
+        - ``n_classes``: number of classes.
+        - ``input_dim``: input feature dimension.
+        - ``use_entanglement``: whether to include entangling gates.
+        - ``use_classical_head``: whether to include trainable readout weights.
+        - ``loss_mode``: loss-mode identifier.
+        - ``interface``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
         self.native_reference = PerezSalinasReuploadingModel(
             n_qubits=n_qubits,
             n_layers=n_layers,
@@ -71,6 +84,15 @@ class PennyLanePerezSalinasReuploadingModel:
 
         @qml.qnode(self.dev, interface=interface)
         def circuit(x, quantum_params):
+            """Evaluate the PennyLane quantum circuit.
+
+            arg:
+            - ``x``: single input sample.
+            - ``quantum_params``: input value for this function.
+
+            out:
+            - Computed value.
+            """
             x_arr = qml.math.asarray(x)
             reshaped = qml.math.reshape(quantum_params, self.weights_shape)
             for layer in range(self.n_layers):
@@ -97,15 +119,39 @@ class PennyLanePerezSalinasReuploadingModel:
         self.metric_tensor_fn = qml.metric_tensor(self.circuit, approx=None)
 
     def init_params(self, seed=0):
+        """Initialize params.
+
+        arg:
+        - ``seed``: random seed.
+
+        out:
+        - Computed value.
+        """
         return self.native_reference.init_params(seed=seed)
 
     def _split_params(self, params):
+        """Compute split params.
+
+        arg:
+        - ``params``: model parameter vector.
+
+        out:
+        - Computed value.
+        """
         params_arr = pnp.array(params, dtype=float, requires_grad=getattr(params, "requires_grad", False))
         quantum = qml.math.reshape(params_arr[: self.n_quantum_params], self.weights_shape)
         classical = params_arr[self.n_quantum_params :]
         return params_arr, quantum, classical
 
     def _weights(self, params):
+        """Return affine readout weights from the parameter vector.
+
+        arg:
+        - ``params``: model parameter vector.
+
+        out:
+        - Computed value.
+        """
         if not self.use_classical_head:
             return pnp.ones((self.n_classes, self.n_qubits), dtype=float) / float(self.n_qubits)
         params_arr, _, classical = self._split_params(params)
@@ -113,10 +159,28 @@ class PennyLanePerezSalinasReuploadingModel:
         return qml.math.reshape(classical, (self.n_classes, self.n_qubits))
 
     def state(self, params, x):
+        """Compute state.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         _, quantum, _ = self._split_params(params)
         return self.circuit(pnp.array(x, dtype=float, requires_grad=False), quantum)
 
     def sample_fidelities(self, params, x):
+        """Compute label-state fidelities for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Model predictions or scores.
+        """
         state = self.state(params, x)
         fidelities = []
         for class_ops in self.projector_ops:
@@ -127,20 +191,56 @@ class PennyLanePerezSalinasReuploadingModel:
         return qml.math.stack([qml.math.stack(class_vals) for class_vals in fidelities])
 
     def class_scores(self, params, x):
+        """Compute class scores for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Model predictions or scores.
+        """
         fidelities = self.sample_fidelities(params, x)
         return qml.math.sum(self._weights(params) * fidelities, axis=1)
 
     def forward(self, params, x):
+        """Evaluate the model on one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Model predictions or scores.
+        """
         if self.n_classes != 2:
             raise ValueError("forward() is scalar only for binary tasks; use class_scores() instead.")
         return float(self.class_scores(params, x)[1])
 
     def forward_batch(self, params, X):
+        """Evaluate batch.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+
+        out:
+        - Model predictions or scores.
+        """
         if self.n_classes != 2:
             raise ValueError("forward_batch() is scalar only for binary tasks; use predict() instead.")
         return np.array([self.forward(params, x) for x in np.asarray(X, dtype=float)], dtype=float)
 
     def predict(self, params, X):
+        """Predict labels or scores for a batch.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+
+        out:
+        - Model predictions or scores.
+        """
         X_arr = np.asarray(X, dtype=float)
         if X_arr.ndim == 1:
             return int(np.argmax(np.asarray(self.class_scores(params, X_arr), dtype=float)))
@@ -150,13 +250,41 @@ class PennyLanePerezSalinasReuploadingModel:
         )
 
     def accuracy(self, params, X, y):
+        """Compute classification accuracy.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar accuracy value.
+        """
         preds = self.predict(params, X)
         return float(np.mean(preds == np.asarray(y, dtype=int)))
 
     def _target_vector(self, y):
+        """Return the target class vector for one label.
+
+        arg:
+        - ``y``: target labels or one target label.
+
+        out:
+        - Computed value.
+        """
         return pnp.array(self.native_reference._target_vector(y), dtype=float, requires_grad=False)
 
     def loss(self, params, X, y):
+        """Compute the empirical loss.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar loss value.
+        """
         losses = []
         for x_i, y_i in zip(np.asarray(X, dtype=float), np.asarray(y, dtype=int)):
             residual = self.class_scores(params, x_i) - self._target_vector(y_i)
@@ -164,6 +292,16 @@ class PennyLanePerezSalinasReuploadingModel:
         return qml.math.mean(qml.math.stack(losses))
 
     def metric_tensor(self, params, X, approx="block-diag"):
+        """Compute a metric tensor for optimizer preconditioning.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``approx``: input value for this function.
+
+        out:
+        - Computed value.
+        """
         _, quantum, _ = self._split_params(params)
         approx_value = None if approx == "full" else approx
         metric_fn = qml.metric_tensor(self.circuit, approx=approx_value)

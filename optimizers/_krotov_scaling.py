@@ -1,9 +1,10 @@
-"""Generic scaling strategies for the hybrid Krotov optimizer.
+"""Scaling strategies for Hybrid Krotov gate updates.
 
-Each strategy implements :meth:`compute_scaling_factors`, which returns a
-per-parameter multiplicative factor applied to gate-supported Krotov updates.
-Strategies are model-agnostic; model-specific structure is exposed only through
-lightweight ``parameter_metadata()`` dictionaries.
+Contents
+--------
+- Metadata extraction helpers for gate-supported parameters.
+- Adaptive clipping, smooth damping, layerwise, groupwise, and hybrid scaling strategies.
+- Factory function for constructing scaling strategies from sweep configuration.
 """
 
 from __future__ import annotations
@@ -35,9 +36,14 @@ SCALING_APPLY_PHASES = frozenset({"online", "batch", "both"})
 def get_gate_metadata(
     model, gate_indices: np.ndarray,
 ) -> Optional[List[Optional[Dict]]]:
-    """Extract parameter metadata entries aligned with *gate_indices*.
+    """Extract metadata entries aligned with gate parameter indices.
 
-    Returns ``None`` if the model does not expose ``parameter_metadata()``.
+    arg:
+    - ``model``: model instance.
+    - ``gate_indices``: indices of gate-supported parameters.
+
+    out:
+    - Optional[List[Optional[Dict]]].
     """
     if not hasattr(model, "parameter_metadata"):
         return None
@@ -50,7 +56,15 @@ def _resolve_metadata_field(
     metadata_entries: Optional[List[Optional[Dict]]],
     candidate_keys: Sequence[str],
 ) -> tuple:
-    """Return ``(key, True)`` for the first key with a non-None value."""
+    """Resolve the first available metadata field from candidate keys.
+
+    arg:
+    - ``metadata_entries``: input value for this function.
+    - ``candidate_keys``: input value for this function.
+
+    out:
+    - tuple.
+    """
     if metadata_entries is None:
         return None, False
     for key in candidate_keys:
@@ -74,27 +88,30 @@ class KrotovScalingStrategy:
         model=None,
         metadata: Optional[List[Optional[Dict]]] = None,
     ) -> np.ndarray:
-        """Return multiplicative scaling factors for gate-supported parameters.
+        """Compute multiplicative scaling factors for a Krotov update.
 
-        Parameters
-        ----------
-        raw_update : ndarray, shape ``(n_gate,)``
-            Raw gate-supported update entries.
-        gate_indices : ndarray of int, shape ``(n_gate,)``
-            Parameter indices corresponding to *raw_update*.
-        model : optional
-            The QML model instance.
-        metadata : list of dict or None
-            Per-gate parameter metadata aligned with *gate_indices*.
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
 
-        Returns
-        -------
-        ndarray, shape ``(n_gate,)``
+        out:
+        - np.ndarray.
         """
         raise NotImplementedError
 
     def validate(self, gate_indices, model=None, metadata=None):
-        """Pre-training validation hook (called once before the loop)."""
+        """Validate strategy metadata before training starts.
+
+        arg:
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed value.
+        """
 
 
 # ---------------------------------------------------------------------------
@@ -105,6 +122,17 @@ class NoScaling(KrotovScalingStrategy):
     """Identity scaling — reproduces baseline Krotov behavior."""
 
     def compute_scaling_factors(self, raw_update, gate_indices, model=None, metadata=None):
+        """Compute multiplicative scaling factors for a Krotov update.
+
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         return np.ones(len(gate_indices), dtype=float)
 
 
@@ -115,6 +143,15 @@ class AdaptiveClipScaling(KrotovScalingStrategy):
     """
 
     def __init__(self, tau: float = 0.1, eps: float = 1e-8):
+        """Initialize the object.
+
+        arg:
+        - ``tau``: input value for this function.
+        - ``eps``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
         if tau <= 0:
             raise ValueError(f"AdaptiveClipScaling requires tau > 0, got {tau}.")
         if eps < 0:
@@ -123,6 +160,17 @@ class AdaptiveClipScaling(KrotovScalingStrategy):
         self.eps = float(eps)
 
     def compute_scaling_factors(self, raw_update, gate_indices, model=None, metadata=None):
+        """Compute multiplicative scaling factors for a Krotov update.
+
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         magnitudes = np.abs(raw_update)
         return np.minimum(1.0, self.tau / (magnitudes + self.eps))
 
@@ -134,11 +182,30 @@ class AdaptiveSmoothScaling(KrotovScalingStrategy):
     """
 
     def __init__(self, beta: float = 1.0):
+        """Initialize the object.
+
+        arg:
+        - ``beta``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
         if beta < 0:
             raise ValueError(f"AdaptiveSmoothScaling requires beta >= 0, got {beta}.")
         self.beta = float(beta)
 
     def compute_scaling_factors(self, raw_update, gate_indices, model=None, metadata=None):
+        """Compute multiplicative scaling factors for a Krotov update.
+
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         return 1.0 / (1.0 + self.beta * np.abs(raw_update))
 
 
@@ -159,6 +226,16 @@ class LayerwiseScaling(KrotovScalingStrategy):
     """
 
     def __init__(self, gamma=None, layer_scales=None, layer_field=None):
+        """Initialize the object.
+
+        arg:
+        - ``gamma``: input value for this function.
+        - ``layer_scales``: input value for this function.
+        - ``layer_field``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
         if gamma is None and layer_scales is None:
             raise ValueError(
                 "LayerwiseScaling requires either gamma (exponential decay) "
@@ -173,6 +250,14 @@ class LayerwiseScaling(KrotovScalingStrategy):
         self.layer_field = layer_field
 
     def _resolve_field(self, metadata):
+        """Resolve field.
+
+        arg:
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         if self.layer_field is not None:
             for entry in (metadata or []):
                 if entry is not None and self.layer_field in entry and entry[self.layer_field] is not None:
@@ -191,6 +276,16 @@ class LayerwiseScaling(KrotovScalingStrategy):
         return field
 
     def validate(self, gate_indices, model=None, metadata=None):
+        """Validate strategy metadata before training starts.
+
+        arg:
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed value.
+        """
         if metadata is None:
             raise ValueError(
                 "LayerwiseScaling requires parameter metadata, but none was provided."
@@ -198,6 +293,17 @@ class LayerwiseScaling(KrotovScalingStrategy):
         self._resolve_field(metadata)
 
     def compute_scaling_factors(self, raw_update, gate_indices, model=None, metadata=None):
+        """Compute multiplicative scaling factors for a Krotov update.
+
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         if metadata is None:
             raise ValueError("LayerwiseScaling requires parameter metadata.")
         field = self._resolve_field(metadata)
@@ -242,6 +348,16 @@ class GroupwiseScaling(KrotovScalingStrategy):
     """
 
     def __init__(self, group_field: str, group_scales: dict, default_group_scale=None):
+        """Initialize the object.
+
+        arg:
+        - ``group_field``: input value for this function.
+        - ``group_scales``: input value for this function.
+        - ``default_group_scale``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
         if not group_field:
             raise ValueError("GroupwiseScaling requires a non-empty group_field.")
         if not group_scales:
@@ -253,6 +369,16 @@ class GroupwiseScaling(KrotovScalingStrategy):
         )
 
     def validate(self, gate_indices, model=None, metadata=None):
+        """Validate strategy metadata before training starts.
+
+        arg:
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed value.
+        """
         if metadata is None:
             raise ValueError(
                 f"GroupwiseScaling requires parameter metadata with field "
@@ -269,6 +395,17 @@ class GroupwiseScaling(KrotovScalingStrategy):
             )
 
     def compute_scaling_factors(self, raw_update, gate_indices, model=None, metadata=None):
+        """Compute multiplicative scaling factors for a Krotov update.
+
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         if metadata is None:
             raise ValueError("GroupwiseScaling requires parameter metadata.")
         scales = np.ones(len(gate_indices), dtype=float)
@@ -308,6 +445,15 @@ class GroupwiseAdaptiveScaling(KrotovScalingStrategy):
         groupwise: GroupwiseScaling,
         adaptive: KrotovScalingStrategy,
     ):
+        """Initialize the object.
+
+        arg:
+        - ``groupwise``: input value for this function.
+        - ``adaptive``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
         if not isinstance(groupwise, GroupwiseScaling):
             raise TypeError("groupwise must be a GroupwiseScaling instance.")
         if not isinstance(adaptive, (AdaptiveClipScaling, AdaptiveSmoothScaling)):
@@ -318,10 +464,31 @@ class GroupwiseAdaptiveScaling(KrotovScalingStrategy):
         self.adaptive = adaptive
 
     def validate(self, gate_indices, model=None, metadata=None):
+        """Validate strategy metadata before training starts.
+
+        arg:
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed value.
+        """
         self.groupwise.validate(gate_indices, model, metadata)
         self.adaptive.validate(gate_indices, model, metadata)
 
     def compute_scaling_factors(self, raw_update, gate_indices, model=None, metadata=None):
+        """Compute multiplicative scaling factors for a Krotov update.
+
+        arg:
+        - ``raw_update``: unscaled update vector.
+        - ``gate_indices``: indices of gate-supported parameters.
+        - ``model``: model instance.
+        - ``metadata``: parameter metadata entries.
+
+        out:
+        - Computed helper value.
+        """
         group_factors = self.groupwise.compute_scaling_factors(
             raw_update, gate_indices, model, metadata
         )
@@ -339,18 +506,14 @@ def build_scaling_strategy(
     scaling_mode: str,
     scaling_config: Optional[dict] = None,
 ) -> KrotovScalingStrategy:
-    """Construct a scaling strategy from a mode string and config dict.
+    """Construct a scaling strategy from configuration.
 
-    Parameters
-    ----------
-    scaling_mode : str
-        One of ``SCALING_MODES``.
-    scaling_config : dict or None
-        Strategy-specific parameters.
+    arg:
+    - ``scaling_mode``: input value for this function.
+    - ``scaling_config``: input value for this function.
 
-    Returns
-    -------
-    KrotovScalingStrategy
+    out:
+    - KrotovScalingStrategy.
     """
     if scaling_mode not in SCALING_MODES:
         raise ValueError(

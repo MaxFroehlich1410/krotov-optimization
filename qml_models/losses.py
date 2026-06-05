@@ -1,4 +1,10 @@
-"""Loss helpers shared across QML models."""
+"""Loss helpers shared by QML benchmark models.
+
+Contents
+--------
+- Stable sigmoid and probability clipping functions.
+- Mean binary cross-entropy for probabilistic binary classifiers.
+"""
 
 from __future__ import annotations
 
@@ -7,17 +13,39 @@ import numpy as np
 EPS = 1e-7
 
 def sigmoid(x):
-    """Numerically stable logistic function."""
+    """Numerically stable logistic function.
+
+    arg:
+    - ``x``: single input sample.
+
+    out:
+    - Computed value.
+    """
     x = np.asarray(x, dtype=float)
     clipped = np.clip(x, -60.0, 60.0)
     return 1.0 / (1.0 + np.exp(-clipped))
 
 def clip_probability(prob):
-    """Clip probabilities away from the BCE singularities."""
+    """Clip probabilities away from the BCE singularities.
+
+    arg:
+    - ``prob``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     return np.clip(prob, EPS, 1.0 - EPS)
 
 def binary_cross_entropy(probs, targets):
-    """Mean binary cross-entropy for probability outputs."""
+    """Mean binary cross-entropy for probability outputs.
+
+    arg:
+    - ``probs``: input value for this function.
+    - ``targets``: target values.
+
+    out:
+    - Scalar loss value.
+    """
     p = clip_probability(np.asarray(probs, dtype=float))
     y = np.asarray(targets, dtype=float)
     return float(-np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))

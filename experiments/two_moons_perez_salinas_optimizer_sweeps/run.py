@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Sharded hyperparameter sweeps for the Perez-Salinas classifier.
+"""Perez-Salinas crown optimizer sweeps for Figure 2.
 
-This sweep fixes the model to the strongest currently preferred benchmark setup:
-- problem: crown
-- 4 qubits
-- 8 layers
-- entangling circuit
-- classical affine head enabled
-- 600 total samples with a 70/30 split
-
-It compares Hybrid Krotov against the PennyLane optimizer family already used in
-the parity study, using three seeds per hyperparameter combination by default.
+Contents
+--------
+- Sharded runner for native L-BFGS-B, Hybrid Krotov, and PennyLane baselines.
+- Fixed four-qubit, eight-layer entangling re-uploading benchmark by default.
+- Three default seeds, checkpointed raw results, and Markdown summaries.
 """
 
 from __future__ import annotations
@@ -29,28 +24,23 @@ import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
-VENDOR_DIR = os.path.join(REPO_ROOT, "vendor", "pennylane")
 MPLCONFIGDIR = os.path.join(REPO_ROOT, ".mplconfig")
 
 os.environ.setdefault("MPLCONFIGDIR", MPLCONFIGDIR)
 os.makedirs(MPLCONFIGDIR, exist_ok=True)
 
-if VENDOR_DIR not in sys.path:
-    sys.path.insert(0, VENDOR_DIR)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-import pennylane as qml
-from pennylane import numpy as pnp
-
 from datasets import available_perez_salinas_problems, generate_perez_salinas_dataset, perez_salinas_problem_num_classes
+from experiments.paper_config import RunnerConfig
 from optimizers.runner import run_optimizer
-from qml_models.variants import PennyLanePerezSalinasReuploadingModel, PerezSalinasReuploadingModel
-from run_configurable_qml_test import RunnerConfig
+from qml_models.variants.perez_salinas_reuploading import PerezSalinasReuploadingModel
 
 
 RESULTS_ROOT = os.path.join(SCRIPT_DIR, "results")
 OPTIMIZER_ORDER = (
+    "lbfgs_native",
     "krotov_hybrid",
     "pennylane_adam",
     "pennylane_adagrad",
@@ -61,6 +51,7 @@ OPTIMIZER_ORDER = (
     "pennylane_spsa",
 )
 OPTIMIZER_LABELS = {
+    "lbfgs_native": "Native L-BFGS",
     "krotov_hybrid": "Hybrid Krotov",
     "pennylane_adam": "PennyLane Adam",
     "pennylane_adagrad": "PennyLane Adagrad",
@@ -71,6 +62,7 @@ OPTIMIZER_LABELS = {
     "pennylane_spsa": "PennyLane SPSA",
 }
 SCANNED_HYPERPARAMETERS = {
+    "lbfgs_native": ["lbfgs_maxcor", "lbfgs_gtol", "max_iterations"],
     "krotov_hybrid": [
         "hybrid_switch_iteration",
         "hybrid_online_step_size",
@@ -93,6 +85,12 @@ SCANNED_HYPERPARAMETERS = {
     "pennylane_spsa": ["alpha", "gamma", "c", "A", "a", "maxiter"],
 }
 SWEEP_GRIDS = {
+    "lbfgs_native": OrderedDict(
+        [
+            ("lbfgs_maxcor", [10, 20]),
+            ("lbfgs_gtol", [1e-6, 1e-7]),
+        ]
+    ),
     "krotov_hybrid": OrderedDict(
         [
             ("hybrid_switch_iteration", [5, 10, 15]),
@@ -142,6 +140,10 @@ SWEEP_GRIDS = {
     ),
 }
 BASELINES = {
+    "lbfgs_native": {
+        "lbfgs_maxcor": 20,
+        "lbfgs_gtol": 1e-6,
+    },
     "krotov_hybrid": {
         "hybrid_switch_iteration": 10,
         "hybrid_online_step_size": 0.3,
@@ -175,6 +177,14 @@ class SweepConfig:
 
 
 def _parse_args():
+    """Parse command-line arguments for this script.
+
+    arg:
+    - None.
+
+    out:
+    - Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--problem", choices=available_perez_salinas_problems(), default="crown")
     parser.add_argument("--optimizers", nargs="+", choices=OPTIMIZER_ORDER, default=list(OPTIMIZER_ORDER))
@@ -194,6 +204,15 @@ def _parse_args():
 
 
 def _timestamped_dir(results_root: str, run_name: str | None) -> str:
+    """Create a timestamped output directory.
+
+    arg:
+    - ``results_root``: root directory for generated outputs.
+    - ``run_name``: optional run-name suffix.
+
+    out:
+    - Path to the created directory.
+    """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = run_name or "perez_salinas_optimizer_sweeps"
     path = os.path.join(results_root, f"{timestamp}_{suffix}")
@@ -202,11 +221,28 @@ def _timestamped_dir(results_root: str, run_name: str | None) -> str:
 
 
 def _save_json(path: str, payload) -> None:
+    """Write a JSON payload to disk.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``payload``: serializable object.
+
+    out:
+    - None; writes a JSON file.
+    """
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
 
 
 def _serialize_trace(trace):
+    """Convert optimizer trace values to JSON-safe types.
+
+    arg:
+    - ``trace``: optimizer trace dictionary.
+
+    out:
+    - Computed value.
+    """
     payload = {}
     for key, values in trace.items():
         if key == "phase":
@@ -217,6 +253,14 @@ def _serialize_trace(trace):
 
 
 def _hp_key(hp_dict):
+    """Serialize a hyperparameter dictionary into a stable key.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+
+    out:
+    - Stable string key.
+    """
     parts = []
     for key, value in hp_dict.items():
         if value is None:
@@ -230,16 +274,40 @@ def _hp_key(hp_dict):
 
 
 def _hp_label(hp_dict):
+    """Format a hyperparameter dictionary for display.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+
+    out:
+    - Human-readable string label.
+    """
     return ", ".join(f"{key}={value}" for key, value in hp_dict.items())
 
 
 def _expand_grid(grid_dict):
+    """Expand a sweep grid into concrete hyperparameter dictionaries.
+
+    arg:
+    - ``grid_dict``: input value for this function.
+
+    out:
+    - List of hyperparameter dictionaries.
+    """
     names = list(grid_dict.keys())
     values = [grid_dict[name] for name in names]
     return [dict(zip(names, combo)) for combo in itertools.product(*values)]
 
 
 def _build_jobs(args):
+    """Build the list of sweep jobs from optimizers, grids, and seeds.
+
+    arg:
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - List of sweep job dictionaries.
+    """
     jobs = []
     for optimizer_name in args.optimizers:
         for hp_dict in _expand_grid(SWEEP_GRIDS[optimizer_name]):
@@ -249,6 +317,15 @@ def _build_jobs(args):
 
 
 def _assert_no_overlap(X_train, X_test) -> None:
+    """Abort if train and test samples overlap.
+
+    arg:
+    - ``X_train``: training inputs.
+    - ``X_test``: test inputs.
+
+    out:
+    - None; raises on overlap.
+    """
     train_points = {tuple(np.round(row, 12)) for row in np.asarray(X_train, dtype=float)}
     test_points = {tuple(np.round(row, 12)) for row in np.asarray(X_test, dtype=float)}
     overlap = train_points & test_points
@@ -259,6 +336,15 @@ def _assert_no_overlap(X_train, X_test) -> None:
 
 
 def _make_krotov_config(hp_dict, args) -> RunnerConfig:
+    """Build optimizer configuration for a Krotov run.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - RunnerConfig.
+    """
     return RunnerConfig(
         n_samples=args.n_samples,
         test_fraction=args.test_fraction,
@@ -281,7 +367,46 @@ def _make_krotov_config(hp_dict, args) -> RunnerConfig:
     )
 
 
+def _make_lbfgs_config(hp_dict, args) -> RunnerConfig:
+    """Build optimizer configuration for an L-BFGS-B run.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - RunnerConfig.
+    """
+    return RunnerConfig(
+        n_samples=args.n_samples,
+        test_fraction=args.test_fraction,
+        max_iterations=args.max_iterations,
+        lbfgs_maxiter=args.max_iterations,
+        lbfgs_maxcor=int(hp_dict["lbfgs_maxcor"]),
+        lbfgs_gtol=float(hp_dict["lbfgs_gtol"]),
+        optimizers=["lbfgs"],
+        seeds=list(args.seeds),
+        early_stopping_enabled=False,
+        results_dir="results",
+        plots_dir="plots",
+    )
+
+
 def _run_krotov(seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
+    """Run one native Hybrid Krotov training job.
+
+    arg:
+    - ``seed``: random seed.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     model = PerezSalinasReuploadingModel(
         n_qubits=args.n_qubits,
         n_layers=args.n_layers,
@@ -317,7 +442,79 @@ def _run_krotov(seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
     }
 
 
+def _run_native_lbfgs(seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
+    """Run one native L-BFGS-B training job.
+
+    arg:
+    - ``seed``: random seed.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
+    model = PerezSalinasReuploadingModel(
+        n_qubits=args.n_qubits,
+        n_layers=args.n_layers,
+        n_classes=perez_salinas_problem_num_classes(args.problem),
+        use_entanglement=not args.no_entanglement,
+        use_classical_head=not args.no_affine_head,
+        loss_mode="weighted_fidelity",
+    )
+    init_params = np.asarray(model.init_params(seed=seed), dtype=float)
+    config = _make_lbfgs_config(hp_dict, args)
+    start = time.time()
+    final_params, trace = run_optimizer(
+        "lbfgs",
+        model,
+        init_params.copy(),
+        X_train,
+        y_train,
+        X_test,
+        y_test,
+        config,
+    )
+    wall = time.time() - start
+    return {
+        "optimizer": "lbfgs_native",
+        "seed": int(seed),
+        "wall_time_total": float(wall),
+        "final_loss": float(trace["loss"][-1]),
+        "final_train_acc": float(trace["train_acc"][-1]),
+        "final_test_acc": float(trace["test_acc"][-1]),
+        "initial_params": init_params.tolist(),
+        "final_params": np.asarray(final_params, dtype=float).tolist(),
+        "trace": _serialize_trace(trace),
+    }
+
+
 def _run_pennylane_optimizer(optimizer_name: str, seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
+    """Run one PennyLane optimizer training job.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``seed``: random seed.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
+    import pennylane as qml
+    from pennylane import numpy as pnp
+
+    from qml_models.variants.pennylane_perez_salinas_reuploading import (
+        PennyLanePerezSalinasReuploadingModel,
+    )
+
     model = PennyLanePerezSalinasReuploadingModel(
         n_qubits=args.n_qubits,
         n_layers=args.n_layers,
@@ -395,6 +592,17 @@ def _run_pennylane_optimizer(optimizer_name: str, seed: int, hp_dict, args, X_tr
 
 
 def _run_single(optimizer_name: str, hp_dict, seed: int, args):
+    """Run one optimizer and hyperparameter setting for one seed.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``seed``: random seed.
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     X_train, X_test, y_train, y_test = generate_perez_salinas_dataset(
         problem=args.problem,
         n_samples=args.n_samples,
@@ -402,7 +610,9 @@ def _run_single(optimizer_name: str, hp_dict, seed: int, args):
         seed=seed,
     )
     _assert_no_overlap(X_train, X_test)
-    if optimizer_name == "krotov_hybrid":
+    if optimizer_name == "lbfgs_native":
+        result = _run_native_lbfgs(seed, hp_dict, args, X_train, y_train, X_test, y_test)
+    elif optimizer_name == "krotov_hybrid":
         result = _run_krotov(seed, hp_dict, args, X_train, y_train, X_test, y_test)
     else:
         result = _run_pennylane_optimizer(optimizer_name, seed, hp_dict, args, X_train, y_train, X_test, y_test)
@@ -425,6 +635,15 @@ def _run_single(optimizer_name: str, hp_dict, seed: int, args):
 
 
 def _close(a, b):
+    """Compare scalar configuration values with numeric tolerance.
+
+    arg:
+    - ``a``: input value for this function.
+    - ``b``: input value for this function.
+
+    out:
+    - Boolean comparison result.
+    """
     if a is None or b is None:
         return a is b
     if isinstance(a, str) or isinstance(b, str):
@@ -435,10 +654,29 @@ def _close(a, b):
 
 
 def _matches_config(row, reference, keys):
+    """Check whether a result row matches a reference configuration.
+
+    arg:
+    - ``row``: input value for this function.
+    - ``reference``: input value for this function.
+    - ``keys``: input value for this function.
+
+    out:
+    - Boolean match result.
+    """
     return all(_close(row[key], reference.get(key)) for key in keys)
 
 
 def _summarize_optimizer(optimizer_name: str, results):
+    """Summarize all runs for one optimizer family.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``results``: result row collection.
+
+    out:
+    - Summary dictionary for one optimizer.
+    """
     param_names = list(SWEEP_GRIDS[optimizer_name].keys())
     grouped = OrderedDict()
     for row in results:
@@ -489,6 +727,16 @@ def _summarize_optimizer(optimizer_name: str, results):
 
 
 def _write_report(path: str, config: SweepConfig, summaries) -> None:
+    """Write a Markdown report for one sweep output.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``config``: runner configuration.
+    - ``summaries``: summary payloads by optimizer.
+
+    out:
+    - None; writes a Markdown report.
+    """
     lines = [
         "# Perez-Salinas Optimizer Sweep",
         "",
@@ -519,6 +767,18 @@ def _write_report(path: str, config: SweepConfig, summaries) -> None:
 
 
 def _checkpoint(results_dir: str, config: SweepConfig, all_results, completed_jobs: int, total_jobs: int) -> None:
+    """Persist intermediate Perez-Salinas sweep results.
+
+    arg:
+    - ``results_dir``: directory for generated outputs.
+    - ``config``: runner configuration.
+    - ``all_results``: input value for this function.
+    - ``completed_jobs``: input value for this function.
+    - ``total_jobs``: input value for this function.
+
+    out:
+    - None; writes checkpoint files.
+    """
     summaries = OrderedDict()
     for optimizer_name in config.optimizers:
         summaries[optimizer_name] = _summarize_optimizer(optimizer_name, all_results)
@@ -543,6 +803,14 @@ def _checkpoint(results_dir: str, config: SweepConfig, all_results, completed_jo
 
 
 def main():
+    """Run the command-line entry point.
+
+    arg:
+    - None.
+
+    out:
+    - None.
+    """
     args = _parse_args()
     if args.num_shards <= 0:
         raise ValueError("--num-shards must be positive")

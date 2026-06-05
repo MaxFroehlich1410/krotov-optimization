@@ -1,34 +1,31 @@
 .DS_Store
 .venv/
 __pycache__/
+*.pyc
 .pytest_cache/
 .mypy_cache/
 .ipynb_checkpoints/
+.mplconfig/
 
-# Local download/cache directories
-_tmp_qalchemy_download/
-
-# Generated LaTeX build outputs
+# Do not publish manuscript sources, build outputs, or paper/draft PDFs.
+*.tex
 *.aux
 *.fdb_latexmk
 *.fls
 *.log
 *.out
+*.bbl
+*.blg
+*.pdf
+!paper_figures/
+!paper_figures/*.pdf
 
-# API keys / secrets
-experiments/hydrogen_qalchemy/API_alchemy.md
-
-# Nested external repository
-q-alchemy-sdk-py/
-
-# Generated experiment artifacts (plots/reports/data exports)
+# Generated experiment artifacts.
+experiments/**/results/**
+experiments/**/.cache/**
 experiments/**/*.png
-experiments/**/*.pdf
 experiments/**/*.csv
 experiments/**/*.json
 
-# Per-experiment generated outputs
-experiments/**/results/**
-experiments/**/.cache/**
-*.bbl
-*.blg
+# Local vendored or downloaded dependencies should not be committed.
+vendor/

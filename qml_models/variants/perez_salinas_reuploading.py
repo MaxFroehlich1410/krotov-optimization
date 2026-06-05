@@ -1,28 +1,10 @@
-"""Perez-Salinas et al. (2020) multi-qubit data re-uploading classifier.
+"""Native Perez-Salinas data re-uploading classifier used in Figure 2.
 
-This reconstruction mirrors the executable reference implementation published
-alongside "Data re-uploading for a universal quantum classifier" while exposing
-the gate-by-gate hooks required by the repository's Krotov optimizers.
-
-The paper's 2D multi-qubit model applies, on every qubit and layer, a
-three-angle single-qubit block
-
-    U3(theta, phi, lam) = Rz(-phi) @ Ry(theta) @ Rz(-lam)
-
-with the first two angles depending affinely on the input coordinates.
-Following the reference code, for a 2D task each layer/qubit block carries
-five trainable parameters:
-
-    theta0, theta1, theta2, alpha0, alpha1
-
-such that
-
-    theta = theta0 + alpha0 * x0
-    phi   = theta1 + alpha1 * x1
-    lam   = theta2
-
-To preserve exact gatewise derivatives, the affine same-axis contributions are
-represented as separate commuting rotations in the gate sequence.
+Contents
+--------
+- Four-qubit, multi-layer data re-uploading circuit with optional entanglement.
+- Weighted-fidelity objective with optional affine classical readout head.
+- Exact state-vector gradient, costate, and gate metadata helpers.
 """
 
 from __future__ import annotations
@@ -115,6 +97,20 @@ class PerezSalinasReuploadingModel:
         use_classical_head=True,
         loss_mode="weighted_fidelity",
     ):
+        """Initialize the object.
+
+        arg:
+        - ``n_qubits``: number of qubits.
+        - ``n_layers``: number of circuit layers.
+        - ``n_classes``: number of classes.
+        - ``input_dim``: input feature dimension.
+        - ``use_entanglement``: whether to include entangling gates.
+        - ``use_classical_head``: whether to include trainable readout weights.
+        - ``loss_mode``: loss-mode identifier.
+
+        out:
+        - None; initializes instance state.
+        """
         if n_qubits not in {1, 2, 4}:
             raise ValueError("Perez-Salinas model currently supports 1, 2, or 4 qubits.")
         if n_layers <= 0:
@@ -161,6 +157,14 @@ class PerezSalinasReuploadingModel:
             )
 
     def _build_label_states(self, n_classes):
+        """Build the per-class single-qubit label states.
+
+        arg:
+        - ``n_classes``: number of classes.
+
+        out:
+        - Computed helper value.
+        """
         if n_classes == 2:
             return np.array(
                 [
@@ -189,6 +193,14 @@ class PerezSalinasReuploadingModel:
         )
 
     def _target_vector(self, y):
+        """Return the target class vector for one label.
+
+        arg:
+        - ``y``: target labels or one target label.
+
+        out:
+        - Computed value.
+        """
         if self.n_classes == 2:
             target = np.zeros(self.n_classes, dtype=float)
         elif self.n_classes == 3:
@@ -199,9 +211,26 @@ class PerezSalinasReuploadingModel:
         return target
 
     def _block_base(self, layer, qubit):
+        """Return the flat parameter offset for one layer and qubit block.
+
+        arg:
+        - ``layer``: input value for this function.
+        - ``qubit``: qubit index.
+
+        out:
+        - Computed value.
+        """
         return (layer * self.n_qubits + qubit) * self.params_per_block
 
     def _quantum_param_info(self, param_idx):
+        """Return metadata for one quantum circuit parameter.
+
+        arg:
+        - ``param_idx``: flat parameter index.
+
+        out:
+        - Computed value.
+        """
         if not 0 <= param_idx < self.n_quantum_params:
             raise ValueError(f"Parameter {param_idx} is not a gate-supported quantum parameter.")
         block = param_idx // self.params_per_block
@@ -220,13 +249,40 @@ class PerezSalinasReuploadingModel:
         return spec
 
     def _weight_slice(self):
+        """Return the slice containing affine readout weights.
+
+        arg:
+        - None.
+
+        out:
+        - Computed value.
+        """
         return slice(self.n_quantum_params, self.n_params)
 
     def _rotation_gate(self, axis, angle, qubit):
+        """Build an embedded single-qubit rotation gate.
+
+        arg:
+        - ``axis``: input value for this function.
+        - ``angle``: input value for this function.
+        - ``qubit``: qubit index.
+
+        out:
+        - Computed value.
+        """
         gate_2x2 = ry(angle) if axis == "ry" else rz(angle)
         return single_qubit_gate(gate_2x2, qubit, self.n_qubits)
 
     def _gate_factor(self, info, x):
+        """Build one factorized re-uploading gate from metadata.
+
+        arg:
+        - ``info``: input value for this function.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         factor = float(info["factor_sign"])
         if info["feature_idx"] is not None:
             x_arr = np.asarray(x, dtype=float)
@@ -234,12 +290,28 @@ class PerezSalinasReuploadingModel:
         return factor
 
     def _weights(self, params):
+        """Return affine readout weights from the parameter vector.
+
+        arg:
+        - ``params``: model parameter vector.
+
+        out:
+        - Computed value.
+        """
         if not self.use_classical_head:
             return np.full((self.n_classes, self.n_qubits), 1.0 / float(self.n_qubits), dtype=float)
         params_arr = np.asarray(params, dtype=float)
         return params_arr[self._weight_slice()].reshape(self.n_classes, self.n_qubits)
 
     def _layer_entangler(self, layer):
+        """Return the entangler applied after one layer.
+
+        arg:
+        - ``layer``: input value for this function.
+
+        out:
+        - Computed value.
+        """
         if not self.use_entanglement or self.n_qubits == 1 or layer >= self.n_layers - 1:
             return None
         if self.n_qubits == 2:
@@ -247,6 +319,14 @@ class PerezSalinasReuploadingModel:
         return self._four_qubit_entanglers[layer % 2]
 
     def _sample_fidelities(self, final_state):
+        """Compute local label-state fidelities for one final state.
+
+        arg:
+        - ``final_state``: final statevector.
+
+        out:
+        - Computed value.
+        """
         fidelities = np.empty((self.n_classes, self.n_qubits), dtype=float)
         for class_idx in range(self.n_classes):
             for qubit in range(self.n_qubits):
@@ -255,9 +335,27 @@ class PerezSalinasReuploadingModel:
         return fidelities
 
     def _sample_scores(self, params, fidelities):
+        """Compute class scores from fidelities and readout weights.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``fidelities``: input value for this function.
+
+        out:
+        - Computed value.
+        """
         return np.sum(self._weights(params) * fidelities, axis=1)
 
     def _sample_forward_details(self, params, x):
+        """Return gate sequence, states, and readout details for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         _, states = self.get_gate_sequence_and_states(params, x)
         final_state = states[-1]
         fidelities = self._sample_fidelities(final_state)
@@ -269,47 +367,143 @@ class PerezSalinasReuploadingModel:
         }
 
     def get_initial_params(self, seed=0):
+        """Return initial params.
+
+        arg:
+        - ``seed``: random seed.
+
+        out:
+        - Computed helper value.
+        """
         return self.init_params(seed=seed)
 
     def init_params(self, seed=0):
+        """Initialize params.
+
+        arg:
+        - ``seed``: random seed.
+
+        out:
+        - Computed value.
+        """
         rng = np.random.RandomState(seed)
         return rng.rand(self.n_params).astype(float)
 
     def parameter_metadata(self):
+        """Return per-parameter metadata entries.
+
+        arg:
+        - None.
+
+        out:
+        - Metadata or index collection.
+        """
         return list(self._metadata)
 
     def gate_parameter_indices(self):
+        """Return indices of gate-supported trainable parameters.
+
+        arg:
+        - None.
+
+        out:
+        - Metadata or index collection.
+        """
         return list(range(self.n_quantum_params))
 
     def nongate_parameter_indices(self):
+        """Return indices of nongate trainable parameters.
+
+        arg:
+        - None.
+
+        out:
+        - Metadata or index collection.
+        """
         if not self.use_classical_head:
             return []
         return list(range(self.n_quantum_params, self.n_params))
 
     def class_scores(self, params, x):
+        """Compute class scores for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Model predictions or scores.
+        """
         return self._sample_forward_details(np.asarray(params, dtype=float), x)["scores"]
 
     def forward(self, params, x):
+        """Evaluate the model on one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Model predictions or scores.
+        """
         if self.n_classes != 2:
             raise ValueError("forward() is scalar only for binary tasks; use class_scores() instead.")
         return float(self.class_scores(params, x)[1])
 
     def forward_batch(self, params, X):
+        """Evaluate batch.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+
+        out:
+        - Model predictions or scores.
+        """
         if self.n_classes != 2:
             raise ValueError("forward_batch() is scalar only for binary tasks; use predict() instead.")
         return np.array([self.forward(params, x) for x in np.asarray(X, dtype=float)], dtype=float)
 
     def predict(self, params, X):
+        """Predict labels or scores for a batch.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+
+        out:
+        - Model predictions or scores.
+        """
         X_arr = np.asarray(X, dtype=float)
         if X_arr.ndim == 1:
             return int(np.argmax(self.class_scores(params, X_arr)))
         return np.array([int(np.argmax(self.class_scores(params, x))) for x in X_arr], dtype=int)
 
     def accuracy(self, params, X, y):
+        """Compute classification accuracy.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar accuracy value.
+        """
         preds = self.predict(params, X)
         return float(np.mean(preds == np.asarray(y, dtype=int)))
 
     def loss(self, params, X, y):
+        """Compute the empirical loss.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar loss value.
+        """
         params_arr = np.asarray(params, dtype=float)
         losses = []
         for x_i, y_i in zip(np.asarray(X, dtype=float), np.asarray(y, dtype=int)):
@@ -319,6 +513,15 @@ class PerezSalinasReuploadingModel:
         return float(np.mean(losses))
 
     def _terminal_operator(self, params, residual):
+        """Build the terminal operator induced by class residuals.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``residual``: input value for this function.
+
+        out:
+        - Computed value.
+        """
         operator = np.zeros((self.dim, self.dim), dtype=complex)
         weights = self._weights(params)
         for class_idx in range(self.n_classes):
@@ -327,12 +530,33 @@ class PerezSalinasReuploadingModel:
         return operator
 
     def terminal_costate(self, params, _x, y, final_state):
+        """Compute the terminal costate for one labeled sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``_x``: input value for this function.
+        - ``y``: target labels or one target label.
+        - ``final_state``: final statevector.
+
+        out:
+        - Computed value.
+        """
         fidelities = self._sample_fidelities(final_state)
         scores = self._sample_scores(params, fidelities)
         residual = scores - self._target_vector(y)
         return self._terminal_operator(params, residual) @ final_state
 
     def loss_gradient(self, params, X, y):
+        """Compute the exact empirical loss gradient.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar loss value.
+        """
         params_arr = np.asarray(params, dtype=float)
         grad = np.zeros_like(params_arr)
 
@@ -366,6 +590,16 @@ class PerezSalinasReuploadingModel:
         }
 
     def nongate_loss_gradient(self, params, X, y):
+        """Compute gradients for nongate parameters.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Computed value.
+        """
         params_arr = np.asarray(params, dtype=float)
         grad = np.zeros_like(params_arr)
         if not self.use_classical_head:
@@ -388,11 +622,30 @@ class PerezSalinasReuploadingModel:
         }
 
     def rebuild_param_gate(self, param_idx, params, x):
+        """Rebuild the unitary gate associated with one parameter.
+
+        arg:
+        - ``param_idx``: flat parameter index.
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         info = self._quantum_param_info(param_idx)
         angle = self._gate_factor(info, x) * float(params[param_idx])
         return self._rotation_gate(info["axis"], angle, info["qubit"])
 
     def gate_derivative_generator(self, param_idx, x=None):
+        """Return the Hermitian generator for one parameter derivative.
+
+        arg:
+        - ``param_idx``: flat parameter index.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         if x is None:
             raise ValueError("Perez-Salinas gate derivatives require the sample x.")
         info = self._quantum_param_info(param_idx)
@@ -401,6 +654,15 @@ class PerezSalinasReuploadingModel:
         return factor * (-1j * 0.5 * single_qubit_gate(pauli, info["qubit"], self.n_qubits))
 
     def get_gate_sequence_and_states(self, params, x):
+        """Return gate unitaries and forward states for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed helper value.
+        """
         params_arr = np.asarray(params, dtype=float)
         x_arr = np.asarray(x, dtype=float)
         gates = []
@@ -423,6 +685,14 @@ class PerezSalinasReuploadingModel:
         return gates, states
 
     def _build_parameter_metadata(self):
+        """Build metadata for all trainable parameters.
+
+        arg:
+        - None.
+
+        out:
+        - Computed helper value.
+        """
         metadata = []
         for pidx in range(self.n_quantum_params):
             info = self._quantum_param_info(pidx)

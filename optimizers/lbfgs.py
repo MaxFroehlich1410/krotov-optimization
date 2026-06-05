@@ -1,6 +1,11 @@
-"""L-BFGS-B style optimizers for classification and VQE benchmarks."""
+"""L-BFGS-B optimizer wrapper for classification benchmarks.
+
+Contents
+--------
+- Public import of the shared SciPy L-BFGS-B training implementation.
+- Keeps optimizer import paths stable for experiment runners.
+"""
 
 from ._classification_impl import train_lbfgs
-from ._vqe_impl import train_bfgs as train_vqe_bfgs
 
-__all__ = ["train_lbfgs", "train_vqe_bfgs"]
+__all__ = ["train_lbfgs"]

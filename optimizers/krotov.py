@@ -1,4 +1,10 @@
-"""Krotov-family optimizers and scaling strategies."""
+"""Krotov optimizer wrappers and scaling exports.
+
+Contents
+--------
+- Public imports for online, batch, minibatch, and hybrid Krotov training.
+- Public imports for Krotov scaling strategy classes and factory helpers.
+"""
 
 from ._classification_impl import (
     train_krotov_batch,
@@ -18,12 +24,6 @@ from ._krotov_scaling import (
     build_scaling_strategy,
     get_gate_metadata,
 )
-from ._vqe_impl import (
-    krotov_batch_step as vqe_krotov_batch_step,
-    krotov_online_step as vqe_krotov_online_step,
-    train_krotov_hybrid as train_vqe_krotov_hybrid,
-)
-
 __all__ = [
     "AdaptiveClipScaling",
     "AdaptiveSmoothScaling",
@@ -39,7 +39,4 @@ __all__ = [
     "train_krotov_batch",
     "train_krotov_minibatch",
     "train_krotov_hybrid",
-    "vqe_krotov_online_step",
-    "vqe_krotov_batch_step",
-    "train_vqe_krotov_hybrid",
 ]

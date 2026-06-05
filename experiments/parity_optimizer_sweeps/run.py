@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Large hyperparameter sweeps for parity classification optimizers.
+"""Parity optimizer hyperparameter sweeps for Figure 1.
 
-This benchmark uses the corrected leakage-free parity split with 10 unique
-training bitstrings and 6 disjoint test bitstrings by default. Each
-hyperparameter combination is evaluated on three seeds.
+Contents
+--------
+- Leakage-safe four-bit parity benchmark runner with three default seeds.
+- Native Hybrid Krotov training path and PennyLane baseline training paths.
+- Per-shard result writing, summary generation, and diagnostic plots.
 """
 
 from __future__ import annotations
@@ -20,14 +22,11 @@ from datetime import datetime
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
-VENDOR_DIR = os.path.join(REPO_ROOT, "vendor", "pennylane")
 MPLCONFIGDIR = os.path.join(REPO_ROOT, ".mplconfig")
 
 os.environ.setdefault("MPLCONFIGDIR", MPLCONFIGDIR)
 os.makedirs(MPLCONFIGDIR, exist_ok=True)
 
-if VENDOR_DIR not in sys.path:
-    sys.path.insert(0, VENDOR_DIR)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
@@ -36,13 +35,33 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import pennylane as qml
-from pennylane import numpy as pnp
 
 from datasets import generate_parity_4bit_unique_split
+from experiments.paper_config import RunnerConfig
 from optimizers.runner import run_optimizer
-from qml_models.variants import ParityRotClassifierModel
-from run_configurable_qml_test import RunnerConfig
+from qml_models.variants.parity_rot_classifier import ParityRotClassifierModel
+
+
+qml = None
+pnp = None
+
+
+def _ensure_pennylane():
+    """Import PennyLane lazily when a PennyLane optimizer is requested.
+
+    arg:
+    - None.
+
+    out:
+    - None; populates module-level PennyLane imports.
+    """
+    global qml, pnp
+    if qml is None or pnp is None:
+        import pennylane as _qml
+        from pennylane import numpy as _pnp
+
+        qml = _qml
+        pnp = _pnp
 
 
 RESULTS_ROOT = os.path.join(SCRIPT_DIR, "results")
@@ -218,6 +237,14 @@ class SweepConfig:
 
 
 def _parse_args():
+    """Parse command-line arguments for this script.
+
+    arg:
+    - None.
+
+    out:
+    - Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--optimizers", nargs="+", choices=OPTIMIZER_ORDER, default=list(OPTIMIZER_ORDER))
     parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
@@ -233,6 +260,15 @@ def _parse_args():
 
 
 def _timestamped_dir(results_root: str, run_name: str | None) -> str:
+    """Create a timestamped output directory.
+
+    arg:
+    - ``results_root``: root directory for generated outputs.
+    - ``run_name``: optional run-name suffix.
+
+    out:
+    - Path to the created directory.
+    """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = run_name or "parity_optimizer_sweeps"
     path = os.path.join(results_root, f"{timestamp}_{suffix}")
@@ -241,27 +277,73 @@ def _timestamped_dir(results_root: str, run_name: str | None) -> str:
 
 
 def _save_json(path: str, payload) -> None:
+    """Write a JSON payload to disk.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``payload``: serializable object.
+
+    out:
+    - None; writes a JSON file.
+    """
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
 
 
 def _square_loss(targets, predictions):
+    """Compute mean squared error.
+
+    arg:
+    - ``targets``: target values.
+    - ``predictions``: prediction values.
+
+    out:
+    - Scalar loss value.
+    """
     residual = targets - predictions
-    return pnp.mean(residual**2)
+    if pnp is not None:
+        return pnp.mean(residual**2)
+    return np.mean(residual**2)
 
 
 def _accuracy_from_scores(scores, targets):
+    """Compute sign-threshold classification accuracy.
+
+    arg:
+    - ``scores``: model scores.
+    - ``targets``: target values.
+
+    out:
+    - Scalar accuracy value.
+    """
     preds = np.where(np.asarray(scores, dtype=float) >= 0.0, 1, -1)
     return float(np.mean(preds == np.asarray(targets, dtype=int)))
 
 
 def _optimal_bias_from_quantum_scores(targets, quantum_scores):
+    """Compute the least-squares optimal scalar bias.
+
+    arg:
+    - ``targets``: target values.
+    - ``quantum_scores``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     targets_arr = np.asarray(targets, dtype=float)
     scores_arr = np.asarray(quantum_scores, dtype=float)
     return float(np.mean(targets_arr - scores_arr))
 
 
 def _serialize_trace(trace):
+    """Convert optimizer trace values to JSON-safe types.
+
+    arg:
+    - ``trace``: optimizer trace dictionary.
+
+    out:
+    - Computed value.
+    """
     payload = {}
     for key, values in trace.items():
         if key == "phase":
@@ -272,6 +354,16 @@ def _serialize_trace(trace):
 
 
 def _interpolate_traces(x_traces, y_traces, n_points=300):
+    """Interpolate multiple traces onto a common x-grid.
+
+    arg:
+    - ``x_traces``: input value for this function.
+    - ``y_traces``: input value for this function.
+    - ``n_points``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     x_min = max(trace[0] for trace in x_traces)
     x_max = min(trace[-1] for trace in x_traces)
     if x_max <= x_min:
@@ -284,12 +376,38 @@ def _interpolate_traces(x_traces, y_traces, n_points=300):
 
 
 def _save_fig(fig, name: str, results_dir: str) -> None:
+    """Save a Matplotlib figure as publication and diagnostic files.
+
+    arg:
+    - ``fig``: Matplotlib figure.
+    - ``name``: name string.
+    - ``results_dir``: directory for generated outputs.
+
+    out:
+    - None; writes figure files and closes the figure.
+    """
     fig.savefig(os.path.join(results_dir, f"{name}.pdf"))
     fig.savefig(os.path.join(results_dir, f"{name}.png"))
     plt.close(fig)
 
 
 def _plot_best_metric(results, best_rows, x_key, y_key, title, xlabel, ylabel, results_dir, file_name):
+    """Plot the best configuration trace for each optimizer family.
+
+    arg:
+    - ``results``: result row collection.
+    - ``best_rows``: input value for this function.
+    - ``x_key``: input value for this function.
+    - ``y_key``: input value for this function.
+    - ``title``: input value for this function.
+    - ``xlabel``: input value for this function.
+    - ``ylabel``: input value for this function.
+    - ``results_dir``: directory for generated outputs.
+    - ``file_name``: input value for this function.
+
+    out:
+    - Computed value.
+    """
     fig, ax = plt.subplots(figsize=(6.8, 4.4))
     for optimizer_name in OPTIMIZER_ORDER:
         if optimizer_name not in best_rows:
@@ -315,6 +433,14 @@ def _plot_best_metric(results, best_rows, x_key, y_key, title, xlabel, ylabel, r
 
 
 def _hp_key(hp_dict):
+    """Serialize a hyperparameter dictionary into a stable key.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+
+    out:
+    - Stable string key.
+    """
     parts = []
     for key, value in hp_dict.items():
         if value is None:
@@ -328,16 +454,41 @@ def _hp_key(hp_dict):
 
 
 def _hp_label(hp_dict):
+    """Format a hyperparameter dictionary for display.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+
+    out:
+    - Human-readable string label.
+    """
     return ", ".join(f"{key}={value}" for key, value in hp_dict.items())
 
 
 def _expand_grid(grid_dict):
+    """Expand a sweep grid into concrete hyperparameter dictionaries.
+
+    arg:
+    - ``grid_dict``: input value for this function.
+
+    out:
+    - List of hyperparameter dictionaries.
+    """
     names = list(grid_dict.keys())
     values = [grid_dict[name] for name in names]
     return [dict(zip(names, combo)) for combo in itertools.product(*values)]
 
 
 def _close(a, b):
+    """Compare scalar configuration values with numeric tolerance.
+
+    arg:
+    - ``a``: input value for this function.
+    - ``b``: input value for this function.
+
+    out:
+    - Boolean comparison result.
+    """
     if a is None or b is None:
         return a is b
     if isinstance(a, str) or isinstance(b, str):
@@ -348,11 +499,31 @@ def _close(a, b):
 
 
 def _matches_config(row, reference, keys):
+    """Check whether a result row matches a reference configuration.
+
+    arg:
+    - ``row``: input value for this function.
+    - ``reference``: input value for this function.
+    - ``keys``: input value for this function.
+
+    out:
+    - Boolean match result.
+    """
     return all(_close(row[key], reference.get(key)) for key in keys)
 
 
 class PennyLaneParityClassifier:
     def __init__(self, n_layers: int, qng_approx: str):
+        """Initialize the object.
+
+        arg:
+        - ``n_layers``: number of circuit layers.
+        - ``qng_approx``: input value for this function.
+
+        out:
+        - None; initializes instance state.
+        """
+        _ensure_pennylane()
         self.n_layers = int(n_layers)
         self.n_qubits = 4
         self.weights_shape = (self.n_layers, self.n_qubits, 3)
@@ -360,6 +531,15 @@ class PennyLaneParityClassifier:
 
         @qml.qnode(self.dev, interface="autograd")
         def circuit(x_bits, weights):
+            """Evaluate the PennyLane quantum circuit.
+
+            arg:
+            - ``x_bits``: input value for this function.
+            - ``weights``: trainable weight array.
+
+            out:
+            - Computed value.
+            """
             qml.BasisState(x_bits, wires=range(self.n_qubits))
             for layer in range(self.n_layers):
                 for qubit in range(self.n_qubits):
@@ -376,18 +556,57 @@ class PennyLaneParityClassifier:
         self.metric_tensor_fn = qml.metric_tensor(self.circuit, approx=approx)
 
     def init_params(self, seed: int):
+        """Initialize params.
+
+        arg:
+        - ``seed``: random seed.
+
+        out:
+        - Computed value.
+        """
         native = ParityRotClassifierModel(n_layers=self.n_layers).init_params(seed=seed)
         weights = pnp.array(native[:-1].reshape(self.weights_shape), requires_grad=True)
         bias = pnp.array(native[-1], requires_grad=True)
         return weights, bias, native
 
     def predict_scores(self, weights, bias, X):
+        """Predict scores.
+
+        arg:
+        - ``weights``: trainable weight array.
+        - ``bias``: scalar bias parameter.
+        - ``X``: input batch.
+
+        out:
+        - Model predictions or scores.
+        """
         return pnp.array([self.circuit(x_bits, weights) + bias for x_bits in X])
 
     def loss(self, weights, bias, X, y):
+        """Compute the empirical loss.
+
+        arg:
+        - ``weights``: trainable weight array.
+        - ``bias``: scalar bias parameter.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar loss value.
+        """
         return _square_loss(y, self.predict_scores(weights, bias, X))
 
     def metric_tensor(self, weights, bias, X):
+        """Compute a metric tensor for optimizer preconditioning.
+
+        arg:
+        - ``weights``: trainable weight array.
+        - ``bias``: scalar bias parameter.
+        - ``X``: input batch.
+
+        out:
+        - Computed value.
+        """
         metrics = [self.metric_tensor_fn(x_bits, weights) for x_bits in X]
         mean_metric = sum(metrics) / len(metrics)
         bias_metric = pnp.array([[1.0]])
@@ -395,6 +614,16 @@ class PennyLaneParityClassifier:
 
 
 def _make_krotov_config(hp_dict, max_iterations: int, n_layers: int) -> RunnerConfig:
+    """Build optimizer configuration for a Krotov run.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``max_iterations``: input value for this function.
+    - ``n_layers``: number of circuit layers.
+
+    out:
+    - RunnerConfig.
+    """
     return RunnerConfig(
         n_samples=0,
         test_fraction=0.0,
@@ -422,6 +651,20 @@ def _make_krotov_config(hp_dict, max_iterations: int, n_layers: int) -> RunnerCo
 
 
 def _run_krotov(seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
+    """Run one native Hybrid Krotov training job.
+
+    arg:
+    - ``seed``: random seed.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     model = ParityRotClassifierModel(n_layers=args.n_layers)
     init_params = np.asarray(model.init_params(seed=seed), dtype=float)
     config = _make_krotov_config(hp_dict, args.max_iterations, args.n_layers)
@@ -451,6 +694,22 @@ def _run_krotov(seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
 
 
 def _run_pennylane_optimizer(optimizer_name: str, seed: int, hp_dict, args, X_train, y_train, X_test, y_test):
+    """Run one PennyLane optimizer training job.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``seed``: random seed.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+    - ``X_train``: training inputs.
+    - ``y_train``: training labels.
+    - ``X_test``: test inputs.
+    - ``y_test``: test labels.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
+    _ensure_pennylane()
     qng_approx = hp_dict.get("qng_approx", BASELINES["pennylane_qng"]["qng_approx"])
     model = PennyLaneParityClassifier(n_layers=args.n_layers, qng_approx=qng_approx)
     weights, bias, native_init = model.init_params(seed=seed)
@@ -532,6 +791,14 @@ def _run_pennylane_optimizer(optimizer_name: str, seed: int, hp_dict, args, X_tr
             nums_frequency = {"w": {idx: 1 for idx in np.ndindex(model.weights_shape)}}
 
             def rotosolve_objective(w):
+                """Compute rotosolve objective.
+
+                arg:
+                - ``w``: input value for this function.
+
+                out:
+                - Computed value.
+                """
                 return model.loss(w, bias, X_train_bits, y_train_arr)
 
             weights, _ = optimizer.step_and_cost(
@@ -576,6 +843,17 @@ def _run_pennylane_optimizer(optimizer_name: str, seed: int, hp_dict, args, X_tr
 
 
 def _run_single(optimizer_name: str, hp_dict, seed: int, args):
+    """Run one optimizer and hyperparameter setting for one seed.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``seed``: random seed.
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     X_train, X_test, y_train, y_test = generate_parity_4bit_unique_split(
         train_size=args.train_size,
         test_size=args.test_size,
@@ -600,6 +878,14 @@ def _run_single(optimizer_name: str, hp_dict, seed: int, args):
 
 
 def _build_jobs(args):
+    """Build the list of sweep jobs from optimizers, grids, and seeds.
+
+    arg:
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - List of sweep job dictionaries.
+    """
     jobs = []
     for optimizer_name in args.optimizers:
         for hp_dict in _expand_grid(SWEEP_GRIDS[optimizer_name]):
@@ -615,6 +901,15 @@ def _build_jobs(args):
 
 
 def _summarize_optimizer(optimizer_name: str, results):
+    """Summarize all runs for one optimizer family.
+
+    arg:
+    - ``optimizer_name``: optimizer identifier.
+    - ``results``: result row collection.
+
+    out:
+    - Summary dictionary for one optimizer.
+    """
     param_names = list(SWEEP_GRIDS[optimizer_name].keys())
     grouped = OrderedDict()
     for row in results:
@@ -671,6 +966,16 @@ def _summarize_optimizer(optimizer_name: str, results):
 
 
 def _write_report(path: str, config: SweepConfig, summaries) -> None:
+    """Write a Markdown report for one sweep output.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``config``: runner configuration.
+    - ``summaries``: summary payloads by optimizer.
+
+    out:
+    - None; writes a Markdown report.
+    """
     lines = [
         "# Parity Optimizer Hyperparameter Sweeps",
         "",
@@ -716,6 +1021,14 @@ def _write_report(path: str, config: SweepConfig, summaries) -> None:
 
 
 def main():
+    """Run the command-line entry point.
+
+    arg:
+    - None.
+
+    out:
+    - None.
+    """
     args = _parse_args()
     if args.num_shards <= 0:
         raise ValueError("--num-shards must be positive")

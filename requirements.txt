@@ -1,11 +1,5 @@
-pinexq-client
-qiskit==2.3.0
-qiskit-aer==0.17.2
-jupyter
-scikit-learn
-pandas
-httpx
-pyarrow
-matplotlib
-numpy
-scipy
+numpy==2.4.1
+scipy==1.15.3
+scikit-learn==1.8.0
+matplotlib==3.10.8
+pennylane==0.44.1

@@ -1,23 +1,18 @@
-"""Reusable quantum machine learning models and objectives."""
+"""Reusable QML model exports for the paper benchmarks.
 
-from .vqc import VQCModel
+Contents
+--------
+- Shared state-vector linear algebra helpers.
+- Common loss helpers.
+- Publication benchmark model package imports.
+"""
+
 from .variants import (
-    ChenSUNVQCModel,
     ParityRotClassifierModel,
-    PennyLanePerezSalinasReuploadingModel,
     PerezSalinasReuploadingModel,
-    ProjectedTrainableModel,
-    SimonettiHybridModel,
-    SouzaSQQNNModel,
 )
 
 __all__ = [
-    "VQCModel",
-    "ChenSUNVQCModel",
     "ParityRotClassifierModel",
-    "PennyLanePerezSalinasReuploadingModel",
     "PerezSalinasReuploadingModel",
-    "ProjectedTrainableModel",
-    "SimonettiHybridModel",
-    "SouzaSQQNNModel",
 ]

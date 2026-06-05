@@ -1,4 +1,11 @@
-"""Parity classifier matching the PennyLane variational-classifier demo."""
+"""Native four-bit parity classifier used in Figure 1.
+
+Contents
+--------
+- Basis-state encoded four-qubit Rot/CNOT-ring variational classifier.
+- Exact state-vector loss, accuracy, and gate-local gradient helpers.
+- Metadata and gate-sequence methods used by Hybrid Krotov and QNG.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +28,14 @@ class ParityRotClassifierModel(BaseQMLModel):
     component_axes = ("rz", "ry", "rz")
 
     def __init__(self, n_layers=2):
+        """Initialize the object.
+
+        arg:
+        - ``n_layers``: number of circuit layers.
+
+        out:
+        - None; initializes instance state.
+        """
         if n_layers <= 0:
             raise ValueError("ParityRotClassifierModel requires at least one layer.")
 
@@ -41,6 +56,14 @@ class ParityRotClassifierModel(BaseQMLModel):
         self._metadata = self._build_parameter_metadata()
 
     def _param_info(self, param_idx):
+        """Return metadata for one trainable parameter.
+
+        arg:
+        - ``param_idx``: flat parameter index.
+
+        out:
+        - Computed value.
+        """
         if not 0 <= param_idx < self.n_quantum_params:
             raise ValueError(f"Parameter {param_idx} is not a quantum parity-classifier parameter.")
         layer, qubit, component = np.unravel_index(param_idx, self.weights_shape)
@@ -53,9 +76,25 @@ class ParityRotClassifierModel(BaseQMLModel):
         }
 
     def _bias_index(self):
+        """Return the index of the scalar bias parameter.
+
+        arg:
+        - None.
+
+        out:
+        - Computed value.
+        """
         return self.n_quantum_params
 
     def _prepare_basis_state(self, x):
+        """Prepare the computational basis state for one bitstring.
+
+        arg:
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         bits = np.asarray(x, dtype=int)
         if bits.shape != (self.n_qubits,):
             raise ValueError(f"Expected a 4-bit input vector, got shape {bits.shape}.")
@@ -69,10 +108,29 @@ class ParityRotClassifierModel(BaseQMLModel):
         return state
 
     def _rotation_gate(self, axis, angle, qubit):
+        """Build an embedded single-qubit rotation gate.
+
+        arg:
+        - ``axis``: input value for this function.
+        - ``angle``: input value for this function.
+        - ``qubit``: qubit index.
+
+        out:
+        - Computed value.
+        """
         gate_2x2 = rz(angle) if axis == "rz" else ry(angle)
         return single_qubit_gate(gate_2x2, qubit, self.n_qubits)
 
     def _sample_forward_details(self, params, x):
+        """Return gate sequence, states, and readout details for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         _, states = self.get_gate_sequence_and_states(params, x)
         final_state = states[-1]
         quantum_output = expectation(final_state, self.obs)
@@ -86,6 +144,14 @@ class ParityRotClassifierModel(BaseQMLModel):
         }
 
     def init_params(self, seed=0):
+        """Initialize params.
+
+        arg:
+        - ``seed``: random seed.
+
+        out:
+        - Computed value.
+        """
         rng = np.random.RandomState(seed)
         params = np.zeros(self.n_params, dtype=float)
         params[: self.n_quantum_params] = rng.normal(scale=0.01, size=self.n_quantum_params)
@@ -93,18 +159,60 @@ class ParityRotClassifierModel(BaseQMLModel):
         return params
 
     def parameter_metadata(self):
+        """Return per-parameter metadata entries.
+
+        arg:
+        - None.
+
+        out:
+        - Metadata or index collection.
+        """
         return list(self._metadata)
 
     def gate_parameter_indices(self):
+        """Return indices of gate-supported trainable parameters.
+
+        arg:
+        - None.
+
+        out:
+        - Metadata or index collection.
+        """
         return list(range(self.n_quantum_params))
 
     def nongate_parameter_indices(self):
+        """Return indices of nongate trainable parameters.
+
+        arg:
+        - None.
+
+        out:
+        - Metadata or index collection.
+        """
         return [self._bias_index()]
 
     def forward(self, params, x):
+        """Evaluate the model on one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Model predictions or scores.
+        """
         return self._sample_forward_details(params, x)["prediction"]
 
     def predict(self, params, X):
+        """Predict labels or scores for a batch.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+
+        out:
+        - Model predictions or scores.
+        """
         X_arr = np.asarray(X, dtype=int)
         if X_arr.ndim == 1:
             return int(1 if self.forward(params, X_arr) >= 0.0 else -1)
@@ -112,21 +220,62 @@ class ParityRotClassifierModel(BaseQMLModel):
         return np.where(scores >= 0.0, 1, -1).astype(int)
 
     def loss(self, params, X, y):
+        """Compute the empirical loss.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar loss value.
+        """
         preds = self.forward_batch(params, np.asarray(X, dtype=int))
         y_arr = np.asarray(y, dtype=float)
         residual = y_arr - preds
         return float(np.mean(residual**2))
 
     def accuracy(self, params, X, y):
+        """Compute classification accuracy.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar accuracy value.
+        """
         preds = self.predict(params, X)
         return float(np.mean(preds == np.asarray(y, dtype=int)))
 
     def terminal_costate(self, params, x, y, final_state):
+        """Compute the terminal costate for one labeled sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+        - ``y``: target labels or one target label.
+        - ``final_state``: final statevector.
+
+        out:
+        - Computed value.
+        """
         sample = self._sample_forward_details(params, x)
         residual = sample["prediction"] - float(y)
         return 2.0 * residual * (self.obs @ final_state)
 
     def loss_gradient(self, params, X, y):
+        """Compute the exact empirical loss gradient.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Scalar loss value.
+        """
         params_arr = np.asarray(params, dtype=float)
         grad = np.zeros_like(params_arr)
 
@@ -160,6 +309,16 @@ class ParityRotClassifierModel(BaseQMLModel):
         }
 
     def nongate_loss_gradient(self, params, X, y):
+        """Compute gradients for nongate parameters.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``X``: input batch.
+        - ``y``: target labels or one target label.
+
+        out:
+        - Computed value.
+        """
         grad = np.zeros_like(np.asarray(params, dtype=float))
         preds = self.forward_batch(params, np.asarray(X, dtype=int))
         residual = preds - np.asarray(y, dtype=float)
@@ -171,16 +330,44 @@ class ParityRotClassifierModel(BaseQMLModel):
         }
 
     def rebuild_param_gate(self, param_idx, params, x):
+        """Rebuild the unitary gate associated with one parameter.
+
+        arg:
+        - ``param_idx``: flat parameter index.
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         info = self._param_info(param_idx)
         angle = float(np.asarray(params, dtype=float)[param_idx])
         return self._rotation_gate(info["axis"], angle, info["qubit"])
 
     def gate_derivative_generator(self, param_idx, x=None):
+        """Return the Hermitian generator for one parameter derivative.
+
+        arg:
+        - ``param_idx``: flat parameter index.
+        - ``x``: single input sample.
+
+        out:
+        - Computed value.
+        """
         info = self._param_info(param_idx)
         pauli = Z_PAULI if info["axis"] == "rz" else Y_PAULI
         return -1j * 0.5 * single_qubit_gate(pauli, info["qubit"], self.n_qubits)
 
     def get_gate_sequence_and_states(self, params, x):
+        """Return gate unitaries and forward states for one sample.
+
+        arg:
+        - ``params``: model parameter vector.
+        - ``x``: single input sample.
+
+        out:
+        - Computed helper value.
+        """
         params_arr = np.asarray(params, dtype=float)
         gates = []
         for layer in range(self.n_layers):
@@ -199,6 +386,14 @@ class ParityRotClassifierModel(BaseQMLModel):
         return gates, states
 
     def _build_parameter_metadata(self):
+        """Build metadata for all trainable parameters.
+
+        arg:
+        - None.
+
+        out:
+        - Computed helper value.
+        """
         metadata = []
         for pidx in range(self.n_quantum_params):
             info = self._param_info(pidx)

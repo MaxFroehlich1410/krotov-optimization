@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Small native L-BFGS sweep for the parity benchmark.
+"""Native L-BFGS-B parity sweep for the Figure 1 comparison.
 
-This fills the only missing native optimizer in the merged parity comparison so
-the summary report and shaded best-candidate plot can include native L-BFGS.
+Contents
+--------
+- Dedicated small L-BFGS-B grid over memory depth and gradient tolerance.
+- Same leakage-safe parity split and three default seeds as the main sweep.
+- JSON and Markdown outputs suitable for the parity merge script.
 """
 
 from __future__ import annotations
@@ -29,9 +32,9 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from datasets import generate_parity_4bit_unique_split
+from experiments.paper_config import RunnerConfig
 from optimizers.runner import run_optimizer
-from qml_models.variants import ParityRotClassifierModel
-from run_configurable_qml_test import RunnerConfig
+from qml_models.variants.parity_rot_classifier import ParityRotClassifierModel
 
 
 RESULTS_ROOT = os.path.join(SCRIPT_DIR, "results")
@@ -44,6 +47,14 @@ SWEEP_GRID = OrderedDict(
 
 
 def _parse_args():
+    """Parse command-line arguments for this script.
+
+    arg:
+    - None.
+
+    out:
+    - Parsed argparse namespace.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     parser.add_argument("--train-size", type=int, default=10)
@@ -56,6 +67,15 @@ def _parse_args():
 
 
 def _timestamped_dir(results_root: str, run_name: str | None) -> str:
+    """Create a timestamped output directory.
+
+    arg:
+    - ``results_root``: root directory for generated outputs.
+    - ``run_name``: optional run-name suffix.
+
+    out:
+    - Path to the created directory.
+    """
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = run_name or "native_lbfgs"
     path = os.path.join(results_root, f"{timestamp}_{suffix}")
@@ -64,11 +84,28 @@ def _timestamped_dir(results_root: str, run_name: str | None) -> str:
 
 
 def _save_json(path: str, payload) -> None:
+    """Write a JSON payload to disk.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``payload``: serializable object.
+
+    out:
+    - None; writes a JSON file.
+    """
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
 
 
 def _serialize_trace(trace):
+    """Convert optimizer trace values to JSON-safe types.
+
+    arg:
+    - ``trace``: optimizer trace dictionary.
+
+    out:
+    - Computed value.
+    """
     payload = {}
     for key, values in trace.items():
         if key == "phase":
@@ -79,12 +116,28 @@ def _serialize_trace(trace):
 
 
 def _expand_grid(grid_dict):
+    """Expand a sweep grid into concrete hyperparameter dictionaries.
+
+    arg:
+    - ``grid_dict``: input value for this function.
+
+    out:
+    - List of hyperparameter dictionaries.
+    """
     names = list(grid_dict.keys())
     values = [grid_dict[name] for name in names]
     return [dict(zip(names, combo)) for combo in itertools.product(*values)]
 
 
 def _hp_key(hp_dict):
+    """Serialize a hyperparameter dictionary into a stable key.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+
+    out:
+    - Stable string key.
+    """
     parts = []
     for key, value in hp_dict.items():
         if isinstance(value, float):
@@ -96,10 +149,28 @@ def _hp_key(hp_dict):
 
 
 def _hp_label(hp_dict):
+    """Format a hyperparameter dictionary for display.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+
+    out:
+    - Human-readable string label.
+    """
     return ", ".join(f"{key}={value}" for key, value in hp_dict.items())
 
 
 def _make_config(hp_dict, max_iterations: int, n_layers: int) -> RunnerConfig:
+    """Build optimizer configuration for the native L-BFGS-B sweep.
+
+    arg:
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``max_iterations``: input value for this function.
+    - ``n_layers``: number of circuit layers.
+
+    out:
+    - RunnerConfig.
+    """
     return RunnerConfig(
         n_samples=0,
         test_fraction=0.0,
@@ -120,6 +191,16 @@ def _make_config(hp_dict, max_iterations: int, n_layers: int) -> RunnerConfig:
 
 
 def _run_single(seed: int, hp_dict, args):
+    """Run one optimizer and hyperparameter setting for one seed.
+
+    arg:
+    - ``seed``: random seed.
+    - ``hp_dict``: hyperparameter dictionary.
+    - ``args``: parsed command-line arguments.
+
+    out:
+    - Optimizer result, trace, or result dictionary.
+    """
     X_train, X_test, y_train, y_test = generate_parity_4bit_unique_split(
         train_size=args.train_size,
         test_size=args.test_size,
@@ -161,6 +242,14 @@ def _run_single(seed: int, hp_dict, args):
 
 
 def _summarize(results):
+    """Summarize native L-BFGS-B sweep results.
+
+    arg:
+    - ``results``: result row collection.
+
+    out:
+    - Computed value.
+    """
     grouped = OrderedDict()
     for row in results:
         grouped.setdefault(row["hp_key"], []).append(row)
@@ -195,6 +284,16 @@ def _summarize(results):
 
 
 def _write_report(path: str, results, summary) -> None:
+    """Write a Markdown report for one sweep output.
+
+    arg:
+    - ``path``: filesystem path.
+    - ``results``: result row collection.
+    - ``summary``: summary payload.
+
+    out:
+    - None; writes a Markdown report.
+    """
     lines = [
         "# Native L-BFGS Parity Sweep",
         "",
@@ -217,6 +316,14 @@ def _write_report(path: str, results, summary) -> None:
 
 
 def main():
+    """Run the command-line entry point.
+
+    arg:
+    - None.
+
+    out:
+    - None.
+    """
     args = _parse_args()
     os.makedirs(args.results_root, exist_ok=True)
     results_dir = _timestamped_dir(args.results_root, args.run_name)
