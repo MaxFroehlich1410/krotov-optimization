@@ -9,8 +9,10 @@ Contents
 
 from .parity_rot_classifier import ParityRotClassifierModel
 from .perez_salinas_reuploading import PerezSalinasReuploadingModel
+from .h2_quantum_autoencoder import H2QuantumAutoencoderModel
 
 __all__ = [
+    "H2QuantumAutoencoderModel",
     "ParityRotClassifierModel",
     "PerezSalinasReuploadingModel",
 ]

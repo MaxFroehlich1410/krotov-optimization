@@ -64,6 +64,12 @@ Use a fresh Python environment and install the pinned dependencies:
 python3 -m pip install -r requirements.txt
 ```
 
+For development and tests, install:
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+```
+
 The experiment scripts create a local matplotlib cache directory when needed.
 
 ## Reproduce Figure 1: Parity
@@ -124,6 +130,64 @@ python3 -m experiments.two_moons_perez_salinas_optimizer_sweeps.plot_results \
 
 The plotting output contains `best_candidates_loss_vs_iteration_log.pdf`, which
 corresponds to `paper_figures/perez_salinas_loss_vs_iteration_log.pdf`.
+
+## H2 Quantum Autoencoder
+
+The H2 quantum-autoencoder benchmark is an unsupervised compression task: a
+shared four-qubit encoder learns to keep latent qubits `[0, 1]` while driving
+trash qubits `[2, 3]` toward `|00>`.  It tests whether online and hybrid Krotov
+retain their optimization advantage without labels, accuracy metrics, or a
+classification head.
+
+The original Romero-Olson-Aspuru-Guzik autoencoder experiment used STO-6G.  This
+repository implements a reproducible STO-3G adaptation with PennyLane's
+differentiable Hartree-Fock backend, Jordan-Wigner mapping, exact dense
+statevectors, and a deterministic validation/test split.  Hyperparameters are
+selected by validation trash infidelity, then validation reconstruction
+infidelity, then wall time; final test metrics are reported after selection.
+The sweep includes no-encoder, zero-parameter, random-initialization, and
+one-layer zero-parameter baselines because the STO-3G H2 states are already
+strongly aligned with the default trash-qubit basis.
+
+Quick smoke run:
+
+```bash
+python3 -m experiments.h2_autoencoder_optimizer_sweeps.run \
+  --quick \
+  --optimizers baseline_no_encoder baseline_zero_params baseline_random_init baseline_n_layers1_zero \
+               krotov_online krotov_batch krotov_hybrid samplewise_sgd lbfgs_native pennylane_adam \
+  --seeds 0 \
+  --run-name h2_qae_smoke
+```
+
+Full sharded run:
+
+```bash
+python3 -m experiments.h2_autoencoder_optimizer_sweeps.run --num-shards 4 --shard-index 0 --run-name h2_qae_shard0
+python3 -m experiments.h2_autoencoder_optimizer_sweeps.run --num-shards 4 --shard-index 1 --run-name h2_qae_shard1
+python3 -m experiments.h2_autoencoder_optimizer_sweeps.run --num-shards 4 --shard-index 2 --run-name h2_qae_shard2
+python3 -m experiments.h2_autoencoder_optimizer_sweeps.run --num-shards 4 --shard-index 3 --run-name h2_qae_shard3
+```
+
+Merge and plot four generated shard files:
+
+```bash
+python3 -m experiments.h2_autoencoder_optimizer_sweeps.plot_results \
+  --inputs experiments/h2_autoencoder_optimizer_sweeps/results/<h2_qae_shard0>/raw_results.json \
+           experiments/h2_autoencoder_optimizer_sweeps/results/<h2_qae_shard1>/raw_results.json \
+           experiments/h2_autoencoder_optimizer_sweeps/results/<h2_qae_shard2>/raw_results.json \
+           experiments/h2_autoencoder_optimizer_sweeps/results/<h2_qae_shard3>/raw_results.json \
+  --output-dir experiments/h2_autoencoder_optimizer_sweeps/results/merged_summary
+```
+
+Expected plot outputs include
+`best_candidates_train_loss_vs_iteration_log.pdf`,
+`best_candidates_test_trash_infidelity_vs_iteration_log.pdf`,
+`best_candidates_test_reconstruction_infidelity_vs_iteration_log.pdf`,
+`best_candidates_train_loss_vs_wall_time_log.pdf`, and
+`best_candidates_native_loss_vs_cost_units_log.pdf`,
+`best_candidates_native_test_trash_infidelity_vs_cost_units_log.pdf`, and
+`best_candidates_native_test_reconstruction_infidelity_vs_cost_units_log.pdf`.
 
 ## Optimizer Notes
 
